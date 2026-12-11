@@ -1,0 +1,53 @@
+name: kompress-app
+
+services:
+  kompress:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ${CONTAINER_NAME:-kompress-app}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3000}
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-50}
+      MAX_BATCH_FILES: ${MAX_BATCH_FILES:-20}
+      CLEANUP_TTL_MINUTES: ${CLEANUP_TTL_MINUTES:-30}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-auto}
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
+      R2_PREFIX: ${R2_PREFIX:-kompress}
+      R2_DOWNLOAD_MODE: ${R2_DOWNLOAD_MODE:-presigned}
+    ports:
+      # Default hanya bind ke localhost VPS agar aman di belakang Nginx/Caddy
+      # dan tidak bentrok dengan port 80/443 atau project Docker lainnya.
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-8085}:${PORT:-3000}"
+    volumes:
+      - kompress_tmp:/app/tmp
+    networks:
+      - kompress_internal
+    # Batasi resource agar kompresi batch besar tidak mengganggu project lain di VPS
+    mem_limit: ${MEM_LIMIT:-1024m}
+    cpus: ${CPU_LIMIT:-1.5}
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  kompress_tmp:
+    name: ${CONTAINER_NAME:-kompress-app}_tmp
+
+networks:
+  kompress_internal:
+    name: ${CONTAINER_NAME:-kompress-app}_net
+    driver: bridge

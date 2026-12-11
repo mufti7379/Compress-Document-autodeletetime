@@ -1,0 +1,26 @@
+{
+  "name": "kompress-gambar-pdf",
+  "version": "1.0.0",
+  "description": "Alat kompresi gambar (JPG, PNG, WebP) dan dokumen PDF dengan batch ZIP, resize, konversi format, dan target ukuran maksimal.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node tests/smoke.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "archiver": "^7.0.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "multer": "^2.0.0",
+    "pdf-lib": "^1.17.1",
+    "sharp": "^0.34.1"
+  }
+}

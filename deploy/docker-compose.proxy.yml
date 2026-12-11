@@ -1,0 +1,38 @@
+# =========================================================================
+# Override Multi-Project VPS (Shared Reverse Proxy Docker Network)
+# =========================================================================
+# Gunakan file ini jika di VPS Anda sudah ada Reverse Proxy di dalam Docker
+# (Nginx Proxy Manager, Caddy, atau Traefik) bersama project-project lain.
+#
+# Langkah:
+# 1. Buat network bersama sekali saja (jika belum ada):
+#      docker network create proxy_net
+# 2. Pastikan container Reverse Proxy Anda juga terhubung ke network tersebut.
+# 3. Jalankan stack ini dengan perintah:
+#      docker compose -f docker-compose.yml -f deploy/docker-compose.proxy.yml up -d --build
+#
+# Di Nginx Proxy Manager / Caddy, arahkan upstream ke:
+#   Hostname: kompress-app   (atau nilai CONTAINER_NAME di .env)
+#   Port    : 3000
+# =========================================================================
+
+services:
+  kompress:
+    # Tidak perlu ekspos port ke host karena diakses lewat shared proxy network
+    ports: !reset []
+    networks:
+      - kompress_internal
+      - proxy_shared
+    labels:
+      # Label opsional jika Anda memakai Traefik sebagai reverse proxy:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${PROXY_NETWORK:-proxy_net}"
+      - "traefik.http.routers.kompress.rule=Host(`${APP_DOMAIN:-kompress.example.com}`)"
+      - "traefik.http.routers.kompress.entrypoints=websecure"
+      - "traefik.http.routers.kompress.tls.certresolver=letsencrypt"
+      - "traefik.http.services.kompress.loadbalancer.server.port=3000"
+
+networks:
+  proxy_shared:
+    name: ${PROXY_NETWORK:-proxy_net}
+    external: true

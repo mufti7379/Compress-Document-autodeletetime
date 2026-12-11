@@ -1,0 +1,10 @@
+# Contoh konfigurasi Caddy Reverse Proxy (Auto HTTPS Let's Encrypt)
+# Tambahkan blok ini ke /etc/caddy/Caddyfile (jika Caddy di host VPS)
+# atau ubah reverse_proxy ke "kompress-app:3000" jika Caddy di Docker network proxy_net.
+
+kompress.domainanda.com {
+    request_body {
+        max_size 150MB
+    }
+    reverse_proxy 127.0.0.1:8085
+}
