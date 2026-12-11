@@ -283,6 +283,90 @@ async function testR2Mode(imgBuf, pdfBuf) {
     const afterExpired = await fetch(`${baseUrl}${imgItem.downloadUrl}`, { redirect: 'manual' });
     assert.strictEqual(afterExpired.status, 404, 'Unduhan setelah TTL habis harus mengembalikan 404');
     console.log('✓ [R2] Auto-cleanup TTL & blokir unduhan kedaluwarsa OK');
+
+    // === Nitro PDF Suite Tests (using R2 storage) ===
+    // 1. Inspect PDF
+    const fInspect = new FormData();
+    fInspect.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'sample.pdf');
+    const inspectRes = await fetch(`${baseUrl}/api/pdf/inspect`, { method: 'POST', body: fInspect });
+    assert.strictEqual(inspectRes.status, 200);
+    const inspectData = await inspectRes.json();
+    assert.strictEqual(inspectData.pageCount, 3);
+    assert.strictEqual(inspectData.encrypted, false);
+
+    // 2. Merge 2 PDFs -> 6 pages
+    const fMerge = new FormData();
+    fMerge.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'a.pdf');
+    fMerge.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'b.pdf');
+    fMerge.append('outputName', 'dokumen-gabungan');
+    const mergeRes = await fetch(`${baseUrl}/api/pdf/merge`, { method: 'POST', body: fMerge });
+    assert.strictEqual(mergeRes.status, 200);
+    const mergeData = await mergeRes.json();
+    assert.strictEqual(mergeData.files[0].pageCount, 6);
+    assert.strictEqual(mergeData.files[0].outputName, 'dokumen-gabungan.pdf');
+
+    // 3. Organize PDF: extract, split_all (+ ZIP), delete, rotate
+    const fExtract = new FormData();
+    fExtract.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fExtract.append('mode', 'extract');
+    fExtract.append('pages', '1, 3');
+    const extRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fExtract });
+    assert.strictEqual(extRes.status, 200);
+    const extData = await extRes.json();
+    assert.strictEqual(extData.files[0].pageCount, 2);
+
+    const fSplit = new FormData();
+    fSplit.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fSplit.append('mode', 'split_all');
+    fSplit.append('pages', '1-2');
+    const splitRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fSplit });
+    assert.strictEqual(splitRes.status, 200);
+    const splitData = await splitRes.json();
+    assert.strictEqual(splitData.files.length, 2);
+    assert.ok(splitData.zipDownloadUrl);
+    const splitZipRes = await fetch(`${baseUrl}${splitData.zipDownloadUrl}`);
+    assert.strictEqual(splitZipRes.status, 200);
+
+    const fDel = new FormData();
+    fDel.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fDel.append('mode', 'delete');
+    fDel.append('pages', '2');
+    const delPgRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fDel });
+    assert.strictEqual(delPgRes.status, 200);
+    assert.strictEqual((await delPgRes.json()).files[0].pageCount, 2);
+
+    const fRot = new FormData();
+    fRot.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fRot.append('mode', 'rotate');
+    fRot.append('pages', '1');
+    fRot.append('angle', '90');
+    const rotRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fRot });
+    assert.strictEqual(rotRes.status, 200);
+    assert.strictEqual((await rotRes.json()).files[0].pageCount, 3);
+
+    // 4. Images to PDF (2 images -> 2-page PDF)
+    const smallImg = await sharp(imgBuf).resize(400).jpeg({ quality: 80 }).toBuffer();
+    const fI2P = new FormData();
+    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'foto1.jpg');
+    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'foto2.jpg');
+    fI2P.append('pageSize', 'a4');
+    fI2P.append('orientation', 'auto');
+    const i2pRes = await fetch(`${baseUrl}/api/pdf/images-to-pdf`, { method: 'POST', body: fI2P });
+    assert.strictEqual(i2pRes.status, 200);
+    assert.strictEqual((await i2pRes.json()).files[0].pageCount, 2);
+
+    // 5. Watermark & Page Numbers
+    const fAnn = new FormData();
+    fAnn.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan.pdf');
+    fAnn.append('watermarkText', 'RAHASIA');
+    fAnn.append('addPageNumbers', 'true');
+    fAnn.append('pageNumberFormat', 'halaman_of_total');
+    const annRes = await fetch(`${baseUrl}/api/pdf/annotate`, { method: 'POST', body: fAnn });
+    assert.strictEqual(annRes.status, 200);
+    const annData = await annRes.json();
+    assert.strictEqual(annData.files[0].pageCount, 3);
+
+    console.log('✓ [Nitro PDF Suite] Inspect, Merge, Extract, Split+ZIP, Delete, Rotate, Img->PDF, Watermark+PageNum OK');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

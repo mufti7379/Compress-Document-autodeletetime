@@ -10,6 +10,8 @@ const config = require('./config');
 const defaultStorage = require('./services/storage');
 const { compressImage } = require('./services/imageCompressor');
 const { compressPdf, detectGhostscript } = require('./services/pdfCompressor');
+const { detectEngines } = require('./services/pdfTools');
+const { createPdfToolsRouter } = require('./routes/pdfTools');
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -79,13 +81,19 @@ function createApp(options = {}) {
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
   app.get('/api/health', async (_req, res) => {
-    const [gsBin, storageHealth] = await Promise.all([
-      detectGhostscript(),
+    const [engines, storageHealth] = await Promise.all([
+      detectEngines(),
       storage.checkHealth(),
     ]);
     res.status(storageHealth.ok ? 200 : 503).json({
       status: storageHealth.ok ? 'ok' : 'degraded',
-      ghostscript: Boolean(gsBin),
+      ghostscript: engines.ghostscript,
+      engines: {
+        ghostscript: engines.ghostscript,
+        pdftoppm: engines.pdftoppm,
+        qpdf: engines.qpdf,
+        libreoffice: engines.libreoffice,
+      },
       storage: storageHealth,
       limits: {
         maxFileSizeMB: config.maxFileSizeMB,
@@ -94,6 +102,8 @@ function createApp(options = {}) {
       },
     });
   });
+
+  app.use('/api/pdf', createPdfToolsRouter({ storage, upload, config }));
 
   app.post('/api/compress', upload.array('files', config.maxBatchFiles), async (req, res) => {
     try {

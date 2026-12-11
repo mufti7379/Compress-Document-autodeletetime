@@ -32,8 +32,8 @@ services:
       - kompress_tmp:/app/tmp
     networks:
       - kompress_internal
-    # Batasi resource agar kompresi batch besar tidak mengganggu project lain di VPS
-    mem_limit: ${MEM_LIMIT:-1024m}
+    # Batasi resource agar kompresi & konversi LibreOffice tidak mengganggu project lain di VPS
+    mem_limit: ${MEM_LIMIT:-1536m}
     cpus: ${CPU_LIMIT:-1.5}
     security_opt:
       - no-new-privileges:true

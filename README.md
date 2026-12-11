@@ -4,12 +4,23 @@ Aplikasi web modern untuk mengompresi **gambar (JPG, PNG, WebP, AVIF)** dan **do
 
 ## Fitur Utama
 
+### Kompresi Gambar & PDF
 - **Kompresi Gambar (`sharp` / libvips)** — Mendukung preset kualitas (*Maksimal, Seimbang, Tinggi, Kustom*), konversi format output (`JPG`, `PNG`, `WebP`, atau tetap asli), resize resolusi maksimal dengan rasio terjaga, serta penghapusan metadata EXIF.
 - **Kompresi PDF (`Ghostscript`)** — Kompresi PDF mendalam berbasis Ghostscript (`/screen`, `/ebook`, `/printer` + downsampling DPI & kualitas JPEG).
 - **Target Ukuran Maksimal** — Atur target seperti `< 500 KB` atau `< 1 MB`; sistem otomatis mencari kualitas & skala terbaik agar hasil berada di bawah target.
-- **Batch Upload & Unduh ZIP** — Campur banyak gambar dan PDF sekaligus, lalu unduh satu per satu atau semuanya sekaligus dalam satu file `.zip`.
-- **Penyimpanan Privat Cloudflare R2 + Auto-Hapus TTL** — Hasil kompresi disimpan privat di bucket Cloudflare R2 (unduhan file tunggal langsung via *presigned URL* tanpa membebani bandwidth VPS, dan file otomatis dihapus setelah batas waktu `CLEANUP_TTL_MINUTES`).
-- **Siap Multi-Project VPS** — Port & nama container bisa diatur lewat `.env`, batas RAM/CPU terisolasi, log otomatis dirotasi, dan file sementara otomatis terhapus berkala.
+
+### PDF Studio Lengkap (Ala Nitro PDF)
+- **Gabung PDF (Merge)** — Gabungkan banyak dokumen PDF dengan pengatur urutan ↑ / ↓.
+- **Kelola Halaman PDF** — Ekstrak rentang halaman (`1-3, 5`), pisah tiap halaman menjadi arsip ZIP, hapus halaman tertentu, dan putar halaman (90°/180°/270°).
+- **Konversi Gambar ↔ PDF** — Gabungkan banyak gambar (JPG/PNG/WebP) menjadi PDF (A4/Letter/Fit) serta ubah halaman PDF menjadi gambar JPG/PNG (`pdftoppm` / Ghostscript).
+- **Watermark & Nomor Halaman** — Tambahkan watermark teks transparan/miring dan penomoran halaman otomatis.
+- **Kunci & Buka Password PDF** — Enkripsi PDF AES-256 dengan kontrol izin cetak/salin serta buka kunci password PDF (`qpdf`).
+- **Office → PDF** — Konversi batch Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), ODT, RTF, dan CSV ke PDF via LibreOffice headless.
+
+### Infrastruktur & Privasi
+- **Batch Upload & Unduh ZIP** — Campur banyak file sekaligus, unduh per file atau satu file `.zip`.
+- **Penyimpanan Privat Cloudflare R2 + Auto-Hapus TTL** — Hasil disimpan privat di bucket Cloudflare R2 (unduhan file tunggal via *presigned URL* tanpa membebani bandwidth VPS, dan otomatis dihapus setelah `CLEANUP_TTL_MINUTES`).
+- **Siap Multi-Project VPS** — Port & nama container bisa diatur lewat `.env`, batas RAM/CPU terisolasi (`MEM_LIMIT=1536m`), log otomatis dirotasi.
 
 ---
 

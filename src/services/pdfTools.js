@@ -1,0 +1,656 @@
+const fsp = require('fs').promises;
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const sharp = require('sharp');
+const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
+
+const execFileAsync = promisify(execFile);
+
+const binCache = new Map();
+
+async function detectBinary(key, candidates, versionArg = '--version') {
+  if (binCache.has(key)) return binCache.get(key);
+  for (const bin of candidates) {
+    try {
+      await execFileAsync(bin, [versionArg], { timeout: 5000 });
+      binCache.set(key, bin);
+      return bin;
+    } catch {
+      // Try next candidate
+    }
+  }
+  binCache.set(key, null);
+  return null;
+}
+
+async function detectEngines() {
+  const isWin = process.platform === 'win32';
+  const [ghostscript, pdftoppm, qpdf, libreoffice] = await Promise.all([
+    detectBinary('gs', isWin ? ['gswin64c', 'gswin32c', 'gs'] : ['gs'], '--version'),
+    detectBinary('pdftoppm', ['pdftoppm'], '-v'),
+    detectBinary('qpdf', ['qpdf'], '--version'),
+    detectBinary('soffice', isWin ? ['soffice', 'soffice.exe'] : ['soffice', 'libreoffice'], '--version'),
+  ]);
+  return {
+    ghostscript: Boolean(ghostscript),
+    pdftoppm: Boolean(pdftoppm),
+    qpdf: Boolean(qpdf),
+    libreoffice: Boolean(libreoffice),
+    bins: { ghostscript, pdftoppm, qpdf, libreoffice },
+  };
+}
+
+/**
+ * Parse page range expression like "1-3, 5, 7-9" into sorted unique 0-based indices.
+ */
+function parsePageSelection(spec, totalPages) {
+  if (!spec || !String(spec).trim()) {
+    return Array.from({ length: totalPages }, (_, i) => i);
+  }
+  const indices = new Set();
+  const parts = String(spec)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const part of parts) {
+    const rangeMatch = part.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (rangeMatch) {
+      let start = Number.parseInt(rangeMatch[1], 10);
+      let end = Number.parseInt(rangeMatch[2], 10);
+      if (start > end) [start, end] = [end, start];
+      start = Math.max(1, start);
+      end = Math.min(totalPages, end);
+      for (let p = start; p <= end; p += 1) {
+        indices.add(p - 1);
+      }
+    } else if (/^\d+$/.test(part)) {
+      const pageNum = Number.parseInt(part, 10);
+      if (pageNum >= 1 && pageNum <= totalPages) {
+        indices.add(pageNum - 1);
+      }
+    } else {
+      throw new Error(`Format rentang halaman tidak valid: "${part}". Gunakan contoh: 1-3, 5, 8.`);
+    }
+  }
+
+  return Array.from(indices).sort((a, b) => a - b);
+}
+
+function parseHexColor(hex) {
+  const clean = String(hex || '#64748b').replace('#', '').trim();
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+    const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+    const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+    return rgb(r, g, b);
+  }
+  return rgb(0.39, 0.45, 0.55);
+}
+
+async function inspectPdf(buffer) {
+  try {
+    const doc = await PDFDocument.load(buffer, { ignoreEncryption: false });
+    const pages = doc.getPages();
+    const first = pages[0];
+    return {
+      pageCount: pages.length,
+      encrypted: false,
+      title: doc.getTitle() || '',
+      firstPageSize: first
+        ? { width: Math.round(first.getWidth()), height: Math.round(first.getHeight()) }
+        : null,
+    };
+  } catch (err) {
+    if (String(err.message || '').toLowerCase().includes('encrypted')) {
+      return { pageCount: null, encrypted: true, title: '' };
+    }
+    throw err;
+  }
+}
+
+/**
+ * 1. Merge multiple PDF buffers in given order
+ */
+async function mergePdfs(buffers) {
+  if (!buffers || buffers.length < 2) {
+    throw new Error('Unggah minimal 2 file PDF untuk digabungkan.');
+  }
+  const merged = await PDFDocument.create();
+  let totalPages = 0;
+
+  for (let i = 0; i < buffers.length; i += 1) {
+    const src = await PDFDocument.load(buffers[i], { ignoreEncryption: true });
+    const copied = await merged.copyPages(src, src.getPageIndices());
+    for (const page of copied) {
+      merged.addPage(page);
+      totalPages += 1;
+    }
+  }
+
+  const outBytes = await merged.save({ useObjectStreams: true });
+  return { buffer: Buffer.from(outBytes), pageCount: totalPages };
+}
+
+/**
+ * 2. Organize / Split / Extract / Delete / Rotate pages
+ * mode: 'extract' | 'split_all' | 'delete' | 'rotate'
+ */
+async function organizePdf(buffer, options = {}) {
+  const src = await PDFDocument.load(buffer, { ignoreEncryption: true });
+  const totalPages = src.getPageCount();
+  const mode = options.mode || 'extract';
+  const angle = Number(options.angle || 90);
+  const validAngle = [90, 180, 270, -90].includes(angle) ? ((angle % 360) + 360) % 360 : 90;
+
+  if (mode === 'split_all') {
+    const selected = parsePageSelection(options.pages, totalPages);
+    if (selected.length === 0) {
+      throw new Error('Tidak ada halaman valid yang dipilih.');
+    }
+    const outputs = [];
+    for (const idx of selected) {
+      const single = await PDFDocument.create();
+      const [page] = await single.copyPages(src, [idx]);
+      single.addPage(page);
+      const bytes = await single.save({ useObjectStreams: true });
+      outputs.push({
+        buffer: Buffer.from(bytes),
+        pageNumber: idx + 1,
+        pageCount: 1,
+      });
+    }
+    return { outputs, totalSourcePages: totalPages };
+  }
+
+  if (mode === 'extract') {
+    const selected = parsePageSelection(options.pages, totalPages);
+    if (selected.length === 0) {
+      throw new Error('Pilih minimal 1 halaman yang valid untuk diekstrak.');
+    }
+    const outDoc = await PDFDocument.create();
+    const copied = await outDoc.copyPages(src, selected);
+    for (const page of copied) outDoc.addPage(page);
+    const bytes = await outDoc.save({ useObjectStreams: true });
+    return {
+      outputs: [{ buffer: Buffer.from(bytes), pageCount: selected.length }],
+      totalSourcePages: totalPages,
+    };
+  }
+
+  if (mode === 'delete') {
+    if (!options.pages || !String(options.pages).trim()) {
+      throw new Error('Masukkan nomor halaman yang ingin dihapus (contoh: 2, 4-5).');
+    }
+    const toRemove = new Set(parsePageSelection(options.pages, totalPages));
+    const kept = [];
+    for (let i = 0; i < totalPages; i += 1) {
+      if (!toRemove.has(i)) kept.push(i);
+    }
+    if (kept.length === 0) {
+      throw new Error('Tidak bisa menghapus seluruh halaman dokumen.');
+    }
+    const outDoc = await PDFDocument.create();
+    const copied = await outDoc.copyPages(src, kept);
+    for (const page of copied) outDoc.addPage(page);
+    const bytes = await outDoc.save({ useObjectStreams: true });
+    return {
+      outputs: [{ buffer: Buffer.from(bytes), pageCount: kept.length }],
+      totalSourcePages: totalPages,
+    };
+  }
+
+  if (mode === 'rotate') {
+    const selected = new Set(parsePageSelection(options.pages, totalPages));
+    if (selected.size === 0) {
+      throw new Error('Tidak ada halaman valid yang dipilih untuk diputar.');
+    }
+    const pages = src.getPages();
+    for (const idx of selected) {
+      const current = pages[idx].getRotation().angle || 0;
+      pages[idx].setRotation(degrees((current + validAngle) % 360));
+    }
+    const bytes = await src.save({ useObjectStreams: true });
+    return {
+      outputs: [{ buffer: Buffer.from(bytes), pageCount: totalPages }],
+      totalSourcePages: totalPages,
+    };
+  }
+
+  throw new Error(`Mode pengelolaan halaman tidak dikenal: ${mode}`);
+}
+
+/**
+ * 3a. Images to PDF (JPG/PNG/WebP/AVIF -> single PDF)
+ */
+const PAGE_PRESETS = {
+  a4: { width: 595.28, height: 841.89 },
+  letter: { width: 612, height: 792 },
+};
+
+async function imagesToPdf(files, options = {}) {
+  if (!files || files.length === 0) {
+    throw new Error('Unggah minimal 1 gambar untuk diubah menjadi PDF.');
+  }
+
+  const pageSizeKey = ['a4', 'letter', 'fit'].includes(options.pageSize) ? options.pageSize : 'a4';
+  const orientation = ['auto', 'portrait', 'landscape'].includes(options.orientation)
+    ? options.orientation
+    : 'auto';
+  const margin = Math.max(0, Math.min(120, Number(options.margin ?? 24)));
+
+  const doc = await PDFDocument.create();
+
+  for (const file of files) {
+    // Normalize orientation & convert WebP/AVIF/etc. into JPEG or PNG for pdf-lib
+    const pipeline = sharp(file.buffer, { failOn: 'none' }).rotate();
+    const meta = await pipeline.metadata();
+    let embedded;
+    let imgW = meta.width || 800;
+    let imgH = meta.height || 600;
+
+    if (meta.hasAlpha) {
+      const pngBuf = await sharp(file.buffer, { failOn: 'none' }).rotate().png({ compressionLevel: 9 }).toBuffer();
+      embedded = await doc.embedPng(pngBuf);
+      imgW = embedded.width;
+      imgH = embedded.height;
+    } else {
+      const jpgBuf = await sharp(file.buffer, { failOn: 'none' })
+        .rotate()
+        .jpeg({ quality: 88, mozjpeg: true })
+        .toBuffer();
+      embedded = await doc.embedJpg(jpgBuf);
+      imgW = embedded.width;
+      imgH = embedded.height;
+    }
+
+    let pageW;
+    let pageH;
+    if (pageSizeKey === 'fit') {
+      pageW = imgW + margin * 2;
+      pageH = imgH + margin * 2;
+    } else {
+      const base = PAGE_PRESETS[pageSizeKey];
+      const isLandscape =
+        orientation === 'landscape' || (orientation === 'auto' && imgW > imgH);
+      pageW = isLandscape ? base.height : base.width;
+      pageH = isLandscape ? base.width : base.height;
+    }
+
+    const page = doc.addPage([pageW, pageH]);
+    const availW = Math.max(10, pageW - margin * 2);
+    const availH = Math.max(10, pageH - margin * 2);
+    const scale = Math.min(availW / imgW, availH / imgH);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    const x = (pageW - drawW) / 2;
+    const y = (pageH - drawH) / 2;
+
+    page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+  }
+
+  const bytes = await doc.save({ useObjectStreams: true });
+  return { buffer: Buffer.from(bytes), pageCount: files.length };
+}
+
+/**
+ * 3b. PDF to Images (JPG / PNG) using pdftoppm (primary) or Ghostscript (fallback)
+ */
+async function pdfToImages(buffer, options = {}) {
+  const engines = await detectEngines();
+  const format = options.format === 'png' ? 'png' : 'jpeg';
+  const dpi = Math.max(72, Math.min(300, Number(options.dpi || 150)));
+  const ext = format === 'png' ? '.png' : '.jpg';
+  const mimeType = format === 'png' ? 'image/png' : 'image/jpeg';
+
+  if (!engines.bins.pdftoppm && !engines.bins.ghostscript) {
+    throw new Error(
+      'Konversi PDF ke Gambar membutuhkan poppler-utils (pdftoppm) atau Ghostscript. Jalankan melalui Docker untuk mengaktifkannya.'
+    );
+  }
+
+  // Optionally pre-filter pages if user specified a range like "1-3, 5"
+  let targetBuffer = buffer;
+  if (options.pages && String(options.pages).trim()) {
+    const filtered = await organizePdf(buffer, { mode: 'extract', pages: options.pages });
+    targetBuffer = filtered.outputs[0].buffer;
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-pdf2img-'));
+  const inputPath = path.join(workDir, 'input.pdf');
+  await fsp.writeFile(inputPath, targetBuffer);
+
+  try {
+    if (engines.bins.pdftoppm) {
+      const prefix = path.join(workDir, 'page');
+      const args = [
+        format === 'png' ? '-png' : '-jpeg',
+        '-r',
+        String(dpi),
+        inputPath,
+        prefix,
+      ];
+      await execFileAsync(engines.bins.pdftoppm, args, {
+        timeout: 180000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    } else {
+      const device = format === 'png' ? 'png16m' : 'jpeg';
+      const outPattern = path.join(workDir, `page-%03d${ext}`);
+      const args = [
+        `-sDEVICE=${device}`,
+        `-r${dpi}`,
+        '-dNOPAUSE',
+        '-dBATCH',
+        '-dQUIET',
+        '-dSAFER',
+        `-sOutputFile=${outPattern}`,
+        inputPath,
+      ];
+      await execFileAsync(engines.bins.ghostscript, args, {
+        timeout: 180000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    }
+
+    const entries = (await fsp.readdir(workDir))
+      .filter((name) => name.startsWith('page') && (name.endsWith('.jpg') || name.endsWith('.png')))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    if (entries.length === 0) {
+      throw new Error('Tidak ada gambar halaman yang dihasilkan dari PDF.');
+    }
+
+    const images = [];
+    for (let i = 0; i < entries.length; i += 1) {
+      const buf = await fsp.readFile(path.join(workDir, entries[i]));
+      images.push({
+        buffer: buf,
+        pageNumber: i + 1,
+        extension: ext,
+        mimeType,
+      });
+    }
+    return { images, engine: engines.bins.pdftoppm ? 'pdftoppm' : 'ghostscript' };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 4. Add Watermark and/or Page Numbers to PDF
+ */
+async function annotatePdf(buffer, options = {}) {
+  const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const regularFont = await doc.embedFont(StandardFonts.Helvetica);
+  const pages = doc.getPages();
+  const total = pages.length;
+
+  const wmText = String(options.watermarkText || '').trim();
+  const addPageNumbers = Boolean(options.addPageNumbers);
+
+  if (!wmText && !addPageNumbers) {
+    throw new Error('Isi teks watermark atau aktifkan penomoran halaman.');
+  }
+
+  const wmOpacity = Math.max(0.05, Math.min(1, Number(options.watermarkOpacity ?? 0.25)));
+  const wmSize = Math.max(10, Math.min(140, Number(options.watermarkSize ?? 42)));
+  const wmAngle = Number.isFinite(Number(options.watermarkAngle)) ? Number(options.watermarkAngle) : 45;
+  const wmColor = parseHexColor(options.watermarkColor || '#475569');
+  const wmPosition = options.watermarkPosition || 'center';
+
+  const pnFormat = options.pageNumberFormat || 'page_of_total'; // 'number' | 'page_of_total' | 'halaman_of_total'
+  const pnPosition = options.pageNumberPosition || 'bottom-center';
+  const pnStart = Math.max(1, Number.parseInt(options.pageNumberStart || '1', 10) || 1);
+  const pnSize = Math.max(8, Math.min(36, Number(options.pageNumberSize ?? 11)));
+  const pnColor = parseHexColor(options.pageNumberColor || '#334155');
+
+  const selectedIndices = new Set(parsePageSelection(options.pages, total));
+
+  pages.forEach((page, idx) => {
+    if (!selectedIndices.has(idx)) return;
+    const { width, height } = page.getSize();
+
+    if (wmText) {
+      const textWidth = font.widthOfTextAtSize(wmText, wmSize);
+      const rad = (wmAngle * Math.PI) / 180;
+      let x;
+      let y;
+
+      if (wmPosition === 'top') {
+        x = (width - textWidth) / 2;
+        y = height - wmSize - 32;
+      } else if (wmPosition === 'bottom') {
+        x = (width - textWidth) / 2;
+        y = 36;
+      } else {
+        // Center accounting for rotation
+        const cx = width / 2;
+        const cy = height / 2;
+        x = cx - (textWidth / 2) * Math.cos(rad) + (wmSize / 3) * Math.sin(rad);
+        y = cy - (textWidth / 2) * Math.sin(rad) - (wmSize / 3) * Math.cos(rad);
+      }
+
+      page.drawText(wmText, {
+        x,
+        y,
+        size: wmSize,
+        font,
+        color: wmColor,
+        opacity: wmOpacity,
+        rotate: degrees(wmPosition === 'center' ? wmAngle : 0),
+      });
+    }
+
+    if (addPageNumbers) {
+      const currentNum = idx + pnStart;
+      const maxNum = total + pnStart - 1;
+      let label = `${currentNum} / ${maxNum}`;
+      if (pnFormat === 'number') label = `${currentNum}`;
+      else if (pnFormat === 'halaman_of_total') label = `Halaman ${currentNum} dari ${maxNum}`;
+
+      const labelWidth = regularFont.widthOfTextAtSize(label, pnSize);
+      const marginX = 32;
+      const marginY = 22;
+
+      let x = (width - labelWidth) / 2;
+      let y = marginY;
+      if (pnPosition === 'bottom-right') {
+        x = width - labelWidth - marginX;
+        y = marginY;
+      } else if (pnPosition === 'bottom-left') {
+        x = marginX;
+        y = marginY;
+      } else if (pnPosition === 'top-right') {
+        x = width - labelWidth - marginX;
+        y = height - pnSize - marginY;
+      } else if (pnPosition === 'top-center') {
+        x = (width - labelWidth) / 2;
+        y = height - pnSize - marginY;
+      }
+
+      page.drawText(label, {
+        x,
+        y,
+        size: pnSize,
+        font: regularFont,
+        color: pnColor,
+      });
+    }
+  });
+
+  const bytes = await doc.save({ useObjectStreams: true });
+  return { buffer: Buffer.from(bytes), pageCount: total };
+}
+
+/**
+ * 5a. Protect PDF with AES-256 password using qpdf
+ */
+async function protectPdf(buffer, options = {}) {
+  const engines = await detectEngines();
+  if (!engines.bins.qpdf) {
+    throw new Error('Fitur kunci password PDF membutuhkan qpdf. Jalankan melalui Docker untuk mengaktifkannya.');
+  }
+
+  const userPassword = String(options.userPassword || '');
+  const ownerPassword = String(options.ownerPassword || userPassword || '');
+  if (!userPassword && !ownerPassword) {
+    throw new Error('Masukkan minimal password buka dokumen (User Password).');
+  }
+
+  const allowPrint = options.allowPrint !== false;
+  const allowCopy = options.allowCopy !== false;
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-protect-'));
+  const inputPath = path.join(workDir, 'input.pdf');
+  const outputPath = path.join(workDir, 'protected.pdf');
+  await fsp.writeFile(inputPath, buffer);
+
+  try {
+    const args = [
+      '--encrypt',
+      userPassword,
+      ownerPassword,
+      '256',
+      `--print=${allowPrint ? 'full' : 'none'}`,
+      `--extract=${allowCopy ? 'y' : 'n'}`,
+      '--modify=none',
+      '--',
+      inputPath,
+      outputPath,
+    ];
+    await execFileAsync(engines.bins.qpdf, args, { timeout: 60000 });
+    const outBuf = await fsp.readFile(outputPath);
+    return { buffer: outBuf, engine: 'qpdf' };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 5b. Unlock password-protected PDF using qpdf
+ */
+async function unlockPdf(buffer, password = '') {
+  const engines = await detectEngines();
+  if (!engines.bins.qpdf) {
+    throw new Error('Fitur buka password PDF membutuhkan qpdf. Jalankan melalui Docker untuk mengaktifkannya.');
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-unlock-'));
+  const inputPath = path.join(workDir, 'input.pdf');
+  const outputPath = path.join(workDir, 'unlocked.pdf');
+  await fsp.writeFile(inputPath, buffer);
+
+  try {
+    const args = [];
+    if (password) {
+      args.push(`--password=${password}`);
+    }
+    args.push('--decrypt', '--', inputPath, outputPath);
+    await execFileAsync(engines.bins.qpdf, args, { timeout: 60000 });
+    const outBuf = await fsp.readFile(outputPath);
+    let pageCount = null;
+    try {
+      const doc = await PDFDocument.load(outBuf);
+      pageCount = doc.getPageCount();
+    } catch {
+      // Ignore page count error
+    }
+    return { buffer: outBuf, pageCount, engine: 'qpdf' };
+  } catch (err) {
+    const stderr = String(err.stderr || err.message || '');
+    if (stderr.toLowerCase().includes('invalid password')) {
+      throw new Error('Password PDF salah. Periksa kembali password dokumen Anda.');
+    }
+    throw new Error(`Gagal membuka kunci PDF: ${stderr.trim() || 'Kesalahan qpdf'}`);
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 6. Office (DOCX, XLSX, PPTX, ODT, etc.) to PDF via headless LibreOffice
+ */
+const OFFICE_EXTENSIONS = new Set([
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv',
+]);
+
+async function officeToPdf(buffer, originalName) {
+  const engines = await detectEngines();
+  if (!engines.bins.libreoffice) {
+    throw new Error(
+      'Konversi Office ke PDF membutuhkan LibreOffice headless. Jalankan melalui Docker untuk mengaktifkannya.'
+    );
+  }
+
+  const ext = path.extname(originalName || '').toLowerCase();
+  if (!OFFICE_EXTENSIONS.has(ext)) {
+    throw new Error(`Format "${ext || 'tidak dikenal'}" tidak didukung. Gunakan DOCX, XLSX, PPTX, ODT, RTF, atau CSV.`);
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-office-'));
+  const profileDir = path.join(workDir, `lo-profile-${crypto.randomBytes(4).toString('hex')}`);
+  const inputPath = path.join(workDir, `source${ext}`);
+  const outDir = path.join(workDir, 'out');
+  await fsp.mkdir(outDir, { recursive: true });
+  await fsp.writeFile(inputPath, buffer);
+
+  try {
+    const profileUrl = `file://${profileDir.replace(/\\/g, '/')}`;
+    const args = [
+      `--headless`,
+      `--nologo`,
+      `--nofirststartwizard`,
+      `--norestore`,
+      `-env:UserInstallation=${profileUrl}`,
+      `--convert-to`,
+      `pdf`,
+      `--outdir`,
+      outDir,
+      inputPath,
+    ];
+
+    await execFileAsync(engines.bins.libreoffice, args, {
+      timeout: 180000,
+      maxBuffer: 10 * 1024 * 1024,
+      env: { ...process.env, HOME: workDir },
+    });
+
+    const outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.pdf'));
+    if (outFiles.length === 0) {
+      throw new Error('LibreOffice gagal menghasilkan file PDF.');
+    }
+
+    const pdfBuf = await fsp.readFile(path.join(outDir, outFiles[0]));
+    let pageCount = null;
+    try {
+      const doc = await PDFDocument.load(pdfBuf, { ignoreEncryption: true });
+      pageCount = doc.getPageCount();
+    } catch {
+      // Ignore
+    }
+    return { buffer: pdfBuf, pageCount, engine: 'libreoffice' };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+module.exports = {
+  OFFICE_EXTENSIONS,
+  detectEngines,
+  parsePageSelection,
+  inspectPdf,
+  mergePdfs,
+  organizePdf,
+  imagesToPdf,
+  pdfToImages,
+  annotatePdf,
+  protectPdf,
+  unlockPdf,
+  officeToPdf,
+};

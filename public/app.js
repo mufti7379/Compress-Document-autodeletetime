@@ -4,9 +4,12 @@
     preset: 'balanced',
     limits: { maxFileSizeMB: 50, maxBatchFiles: 20, cleanupTtlMinutes: 30 },
     storageDriver: 'local',
+    engines: { ghostscript: false, pdftoppm: false, qpdf: false, libreoffice: false },
     busy: false,
     currentJobId: null,
   };
+
+  window.KompressContext = state;
 
   const els = {
     storageBadge: document.getElementById('storageBadge'),
@@ -422,13 +425,20 @@
           els.storageBadge.className = 'pill pill-muted';
         }
       }
+      if (data.engines) {
+        state.engines = data.engines;
+      }
       if (data.ghostscript) {
-        els.engineBadge.textContent = 'PDF Engine: Ghostscript Aktif';
+        els.engineBadge.textContent =
+          data.engines && data.engines.qpdf && data.engines.libreoffice
+            ? 'PDF Suite: Lengkap (GS + QPDF + Office)'
+            : 'PDF Engine: Ghostscript Aktif';
         els.engineBadge.className = 'pill pill-success';
       } else {
-        els.engineBadge.textContent = 'PDF Engine: Fallback (Gunakan Docker untuk Ghostscript)';
+        els.engineBadge.textContent = 'PDF Engine: Lokal (Gunakan Docker untuk Suite Penuh)';
         els.engineBadge.className = 'pill pill-warning';
       }
+      window.dispatchEvent(new CustomEvent('kompress:health', { detail: data }));
     } catch {
       els.engineBadge.textContent = 'Server tidak terhubung';
       els.engineBadge.className = 'pill pill-warning';
