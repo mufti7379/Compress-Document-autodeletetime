@@ -149,7 +149,16 @@ function createStorage(cfg = config, deps = {}) {
     } else {
       try {
         const { s3Client: client, sdkCommands: sdk } = ensureR2Sdk();
-        await client.send(new sdk.HeadBucketCommand({ Bucket: cfg.r2.bucketName }));
+        // Gunakan ListObjectsV2 (MaxKeys: 1) alih-alih HeadBucket agar:
+        // 1. Kompatibel dengan token R2 "Object Read & Write" scoped per bucket
+        // 2. Mengembalikan kode & pesan error XML asli dari R2 (bukan "UnknownError")
+        await client.send(
+          new sdk.ListObjectsV2Command({
+            Bucket: cfg.r2.bucketName,
+            Prefix: r2PrefixBase(),
+            MaxKeys: 1,
+          })
+        );
         result = {
           ok: true,
           driver: 'r2',
@@ -158,13 +167,20 @@ function createStorage(cfg = config, deps = {}) {
           downloadMode: cfg.r2.downloadMode,
         };
       } catch (err) {
+        const httpStatus = err && err.$metadata ? err.$metadata.httpStatusCode : null;
+        const code = (err && (err.Code || err.name)) || '';
+        const msg = (err && err.message) || 'Gagal terhubung ke bucket Cloudflare R2';
+        const parts = [];
+        if (code && code !== 'Error' && code !== msg) parts.push(code);
+        if (msg) parts.push(msg);
+        if (httpStatus) parts.push(`HTTP ${httpStatus}`);
         result = {
           ok: false,
           driver: 'r2',
           bucket: cfg.r2.bucketName,
           prefix: cfg.r2.prefix,
           downloadMode: cfg.r2.downloadMode,
-          error: err.message || 'Gagal terhubung ke bucket Cloudflare R2',
+          error: parts.join(' - '),
         };
       }
     }

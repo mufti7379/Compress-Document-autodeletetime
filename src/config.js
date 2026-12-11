@@ -12,13 +12,32 @@ function normalizePrefix(value) {
     .replace(/^\/+|\/+$/g, '');
 }
 
-const r2AccountId = (process.env.R2_ACCOUNT_ID || '').trim();
-const r2Endpoint =
-  (process.env.R2_ENDPOINT || '').trim() ||
-  (r2AccountId ? `https://${r2AccountId}.r2.cloudflarestorage.com` : '');
-const r2AccessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
-const r2SecretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
-const r2BucketName = (process.env.R2_BUCKET_NAME || '').trim();
+function cleanEnv(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^(['"])(.*)\1$/, '$2')
+    .trim();
+}
+
+function normalizeR2Endpoint(rawEndpoint, accountId) {
+  const cleaned = cleanEnv(rawEndpoint);
+  if (!cleaned) {
+    return accountId ? `https://${accountId}.r2.cloudflarestorage.com` : '';
+  }
+  try {
+    const parsed = new URL(cleaned);
+    // R2 S3 endpoint harus berupa origin saja (tanpa /<nama-bucket> di belakangnya)
+    return parsed.origin;
+  } catch {
+    return cleaned.replace(/\/+$/, '');
+  }
+}
+
+const r2AccountId = cleanEnv(process.env.R2_ACCOUNT_ID);
+const r2Endpoint = normalizeR2Endpoint(process.env.R2_ENDPOINT, r2AccountId);
+const r2AccessKeyId = cleanEnv(process.env.R2_ACCESS_KEY_ID);
+const r2SecretAccessKey = cleanEnv(process.env.R2_SECRET_ACCESS_KEY);
+const r2BucketName = cleanEnv(process.env.R2_BUCKET_NAME);
 
 const r2Configured = Boolean(
   r2Endpoint && r2AccessKeyId && r2SecretAccessKey && r2BucketName

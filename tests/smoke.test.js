@@ -133,7 +133,13 @@ function createMockR2Env() {
 }
 
 async function testLocalMode(imgBuf, pdfBuf) {
-  const app = createApp();
+  const path = require('path');
+  const localStorage = createStorage({
+    storageDriver: 'local',
+    storageDir: path.resolve(__dirname, '..', 'tmp'),
+    cleanupTtlMs: 30 * 60 * 1000,
+  });
+  const app = createApp({ storage: localStorage });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -228,7 +234,7 @@ async function testR2Mode(imgBuf, pdfBuf) {
     assert.strictEqual(health.storage.driver, 'r2');
     assert.strictEqual(health.storage.ok, true);
     assert.strictEqual(health.storage.bucket, 'my-r2-bucket');
-    console.log('✓ [R2] Health & HeadBucket OK');
+    console.log('✓ [R2] Health & ListObjectsV2 OK');
 
     const form = new FormData();
     form.append('files', new Blob([imgBuf], { type: 'image/png' }), 'produk.png');
