@@ -70,6 +70,7 @@ function createApp(options = {}) {
             "'self'",
             'https://app.midtrans.com',
             'https://app.sandbox.midtrans.com',
+            'https://static.cloudflareinsights.com',
           ],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
@@ -84,6 +85,7 @@ function createApp(options = {}) {
             'https://app.sandbox.midtrans.com',
             'https://api.midtrans.com',
             'https://api.sandbox.midtrans.com',
+            'https://cloudflareinsights.com',
           ],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],
@@ -104,10 +106,25 @@ function createApp(options = {}) {
     },
   });
 
-  app.use(express.static(path.join(__dirname, '..', 'public')));
+  app.use(
+    express.static(path.join(__dirname, '..', 'public'), {
+      etag: true,
+      lastModified: true,
+      setHeaders: (res, filePath) => {
+        if (/\.(html|js|css)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        }
+      },
+    })
+  );
+
+  app.get('/favicon.ico', (_req, res) => {
+    res.redirect(302, '/favicon.svg');
+  });
 
   // Dedicated Auth Pages (/login & /register)
   app.get(['/login', '/register'], (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
   });
 

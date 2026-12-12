@@ -8,12 +8,12 @@ const DEFAULT_PLANS = [
     price_idr: 0,
     duration_days: 0,
     daily_quota: 5,
-    max_file_mb: 15,
+    max_file_mb: 50,
     max_batch_files: 5,
     allow_pro_tools: 0,
     features: [
       '5 proses per hari (Tamu: 3/hari)',
-      'Maksimal 15 MB per file (5 file/batch)',
+      'Maksimal 50 MB per file (5 file/batch)',
       'Kompres Gambar & PDF, Gabung PDF, Kelola Halaman',
       'Gambar ke PDF & Watermark standar',
     ],
@@ -366,6 +366,15 @@ function createMysqlDb(dbCfg) {
           JSON.stringify(plan.features),
           plan.is_active,
         ]
+      );
+    }
+
+    // Migrasi otomatis paket free lama (15 MB -> 50 MB, 5 batch) tanpa menimpa kustomisasi admin lain
+    const freePlan = DEFAULT_PLANS.find((x) => x.code === 'free');
+    if (freePlan) {
+      await p.query(
+        `UPDATE plans SET max_file_mb = ?, max_batch_files = ?, features_json = ? WHERE code = 'free' AND max_file_mb = 15`,
+        [freePlan.max_file_mb, freePlan.max_batch_files, JSON.stringify(freePlan.features)]
       );
     }
 

@@ -307,7 +307,7 @@
       const specs = document.createElement('div');
       specs.className = 'plan-specs';
       specs.innerHTML = `
-        <span class="plan-spec-chip">${plan.daily_quota} proses/hari</span>
+        <span class="plan-spec-chip">${plan.daily_quota}/hari</span>
         <span class="plan-spec-chip">Maks ${plan.max_file_mb} MB</span>
         <span class="plan-spec-chip">${plan.max_batch_files} batch</span>
       `;
@@ -627,13 +627,15 @@
     }
   }
 
-  // Event bindings
-  els.openPricingBtn.addEventListener('click', () => openPricing());
-  els.openAdminBtn.addEventListener('click', openAdminPanel);
-  els.logoutBtn.addEventListener('click', async () => {
-    await fetch('/api/auth/logout', { method: 'POST' });
-    await refreshSession();
-  });
+  // Event bindings (defensive null guards)
+  if (els.openPricingBtn) els.openPricingBtn.addEventListener('click', () => openPricing());
+  if (els.openAdminBtn) els.openAdminBtn.addEventListener('click', openAdminPanel);
+  if (els.logoutBtn) {
+    els.logoutBtn.addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      await refreshSession();
+    });
+  }
 
   els.adminTabs.forEach((b) => {
     b.addEventListener('click', () => {

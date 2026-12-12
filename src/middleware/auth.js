@@ -54,7 +54,7 @@ function createAuthMiddleware(db, cfg = config) {
         name: 'Gratis',
         price_idr: 0,
         daily_quota: 5,
-        max_file_mb: 15,
+        max_file_mb: 50,
         max_batch_files: 5,
         allow_pro_tools: false,
       };

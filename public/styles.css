@@ -590,7 +590,7 @@ body {
 
 .modal-sm { max-width: 420px; }
 .modal-auth { max-width: 440px; padding: 30px 28px 24px; }
-.modal-pricing { max-width: 960px; padding: 30px 28px 26px; }
+.modal-pricing { max-width: 980px; padding: 22px 24px 20px; }
 .modal-lg { max-width: 860px; }
 .modal-xl { max-width: 1020px; }
 
@@ -751,27 +751,27 @@ body {
 /* Pricing / Pro Subscription Modal Styling */
 .pricing-hero {
   text-align: center;
-  max-width: 620px;
-  margin: 0 auto 20px;
+  max-width: 640px;
+  margin: 0 auto 14px;
 }
 
 .pricing-eyebrow {
   display: inline-block;
-  font-size: 0.74rem;
+  font-size: 0.7rem;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: #6d28d9;
   background: linear-gradient(135deg, #eef2ff, #f5f3ff);
   border: 1px solid #c4b5fd;
-  padding: 4px 12px;
+  padding: 3px 10px;
   border-radius: 999px;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .pricing-hero h3 {
-  margin: 0 0 6px;
-  font-size: 1.4rem;
+  margin: 0 0 4px;
+  font-size: 1.25rem;
   font-weight: 800;
   letter-spacing: -0.02em;
 }
@@ -780,14 +780,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 12px 16px;
-  margin-bottom: 18px;
-  border-radius: 12px;
+  padding: 9px 14px;
+  margin-bottom: 12px;
+  border-radius: 11px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
-  font-size: 0.84rem;
+  font-size: 0.81rem;
 }
 
 .current-plan-banner.is-pro {
@@ -798,20 +798,20 @@ body {
 .pricing-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 14px;
   align-items: stretch;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .plan-card {
   position: relative;
   border: 1.5px solid var(--border);
-  border-radius: 16px;
-  padding: 22px 20px 20px;
+  border-radius: 15px;
+  padding: 16px 16px 15px;
   background: #ffffff;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
   transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
@@ -822,22 +822,22 @@ body {
 
 .plan-card.popular {
   border: 2px solid var(--primary);
-  background: linear-gradient(180deg, #f5f7ff 0%, #ffffff 36%);
-  box-shadow: 0 14px 34px rgba(79, 70, 229, 0.14);
+  background: linear-gradient(180deg, #f5f7ff 0%, #ffffff 34%);
+  box-shadow: 0 12px 30px rgba(79, 70, 229, 0.14);
 }
 
 .plan-card.best-value {
   border-color: #10b981;
-  background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 34%);
+  background: linear-gradient(180deg, #ecfdf5 0%, #ffffff 32%);
 }
 
 .plan-ribbon {
   position: absolute;
-  top: -11px;
-  right: 16px;
-  padding: 3px 10px;
+  top: -10px;
+  right: 14px;
+  padding: 2px 9px;
   border-radius: 999px;
-  font-size: 0.68rem;
+  font-size: 0.65rem;
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -852,51 +852,53 @@ body {
 }
 
 .plan-head-title {
-  font-size: 1.05rem;
+  font-size: 0.98rem;
   font-weight: 800;
   color: var(--text);
 }
 
 .plan-price-wrap {
-  padding-bottom: 12px;
+  padding-bottom: 9px;
   border-bottom: 1px solid var(--border);
 }
 
 .plan-price {
-  font-size: 1.65rem;
+  font-size: 1.45rem;
   font-weight: 800;
   color: var(--text);
   letter-spacing: -0.02em;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .plan-price span {
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 500;
   color: var(--text-muted);
 }
 
 .plan-per-month {
-  margin-top: 4px;
-  font-size: 0.76rem;
+  margin-top: 3px;
+  font-size: 0.73rem;
   font-weight: 600;
   color: var(--success);
 }
 
 .plan-specs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .plan-spec-chip {
-  font-size: 0.72rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  padding: 3px 8px;
+  padding: 3px 5px;
   border-radius: 6px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   color: #334155;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .plan-card.popular .plan-spec-chip {
@@ -911,38 +913,38 @@ body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   color: #334155;
 }
 
 .plan-check-list li {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  line-height: 1.4;
+  gap: 7px;
+  line-height: 1.35;
 }
 
 .check-svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   color: var(--success);
   flex-shrink: 0;
   margin-top: 2px;
 }
 
-.plan-cta {
+.btn.plan-cta {
   width: 100%;
-  margin-top: 6px;
-  padding: 11px 14px;
+  margin-top: 4px;
+  padding: 10px 14px;
   border-radius: 10px;
 }
 
 .payment-trust-bar {
-  margin-top: 20px;
-  padding: 14px 16px;
-  border-radius: 12px;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border-radius: 11px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   text-align: center;
@@ -953,29 +955,29 @@ body {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 6px;
 }
 
 .trust-label {
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 600;
   color: var(--text-muted);
-  margin-right: 4px;
+  margin-right: 3px;
 }
 
 .pay-badge {
-  font-size: 0.73rem;
+  font-size: 0.7rem;
   font-weight: 700;
-  padding: 4px 9px;
-  border-radius: 7px;
+  padding: 3px 8px;
+  border-radius: 6px;
   background: #fff;
   border: 1px solid var(--border-strong);
   color: #1e293b;
 }
 
 .trust-note {
-  margin: 8px 0 0;
-  font-size: 0.77rem;
+  margin: 6px 0 0;
+  font-size: 0.73rem;
   color: var(--text-muted);
 }
 
@@ -1722,6 +1724,17 @@ input[type="range"] {
 
 .btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
+}
+
+.btn.btn-pro {
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: 0 4px 12px rgba(124, 58, 237, 0.25);
+}
+
+.btn.btn-pro:hover:not(:disabled) {
+  opacity: 0.92;
 }
 
 .btn-secondary {
