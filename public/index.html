@@ -32,13 +32,19 @@
           <span id="limitsBadge" class="pill pill-muted hidden"></span>
         </div>
         <div class="account-bar">
-          <button id="openPricingBtn" type="button" class="btn btn-pro btn-sm">★ Upgrade Pro</button>
+          <button id="openPricingBtn" type="button" class="btn btn-pro btn-sm">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/></svg>
+            <span id="pricingBtnText">Upgrade Pro</span>
+          </button>
           <button id="openAdminBtn" type="button" class="btn btn-secondary btn-sm hidden">Admin Panel</button>
           <button id="openAuthBtn" type="button" class="btn btn-secondary btn-sm">Masuk / Daftar</button>
           <div id="userChip" class="user-chip hidden">
-            <span id="userNameLabel">User</span>
-            <span id="userPlanTag" class="tag">Free</span>
-            <button id="logoutBtn" type="button" class="btn-link">Keluar</button>
+            <span id="userAvatar" class="user-avatar" aria-hidden="true">U</span>
+            <div class="user-chip-meta">
+              <span id="userNameLabel" class="user-chip-name">User</span>
+              <span id="userPlanTag" class="tag">Free</span>
+            </div>
+            <button id="logoutBtn" type="button" class="btn-link" title="Keluar dari akun">Keluar</button>
           </div>
         </div>
       </div>
@@ -748,50 +754,106 @@
 
   <!-- ==================== MODAL: AUTH (LOGIN / REGISTER) ==================== -->
   <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
-    <div class="modal-card modal-sm">
-      <div class="modal-header">
-        <h3 id="authModalTitle">Masuk ke Akun Anda</h3>
-        <button type="button" class="icon-btn modal-close" data-close-modal="authModal">✕</button>
+    <div class="modal-card modal-auth">
+      <button type="button" class="icon-btn modal-close-float" data-close-modal="authModal" aria-label="Tutup">✕</button>
+
+      <div class="auth-hero">
+        <div class="auth-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <path d="M12 18v-6" />
+            <path d="m9 15 3 3 3-3" />
+          </svg>
+        </div>
+        <h3 id="authModalTitle">Selamat Datang Kembali</h3>
+        <p id="authModalSubtitle" class="muted-sm">Masuk untuk mengakses kuota harian dan paket Pro Anda.</p>
       </div>
-      <div class="segmented field-group">
+
+      <div class="segmented auth-segmented field-group">
         <button type="button" class="seg-btn active" data-auth-tab="login">Masuk</button>
-        <button type="button" class="seg-btn" data-auth-tab="register">Daftar Akun</button>
+        <button type="button" class="seg-btn" data-auth-tab="register">Daftar Gratis</button>
       </div>
-      <div id="authAlert" class="alert hidden"></div>
-      <form id="authForm">
+
+      <div id="authAlert" class="alert hidden" role="alert"></div>
+
+      <form id="authForm" class="auth-form">
         <div id="authNameWrap" class="field-group hidden">
           <label for="authName" class="field-label">Nama Lengkap</label>
-          <input id="authName" type="text" class="text-input" placeholder="Budi Santoso" />
+          <div class="input-icon-wrap">
+            <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <input id="authName" type="text" class="text-input has-icon" autocomplete="name" placeholder="Budi Santoso" />
+          </div>
         </div>
+
         <div class="field-group">
-          <label for="authEmail" class="field-label">Email</label>
-          <input id="authEmail" type="email" class="text-input" required placeholder="nama@email.com" />
+          <label for="authEmail" class="field-label">Alamat Email</label>
+          <div class="input-icon-wrap">
+            <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+            <input id="authEmail" type="email" class="text-input has-icon" autocomplete="email" required placeholder="nama@email.com" />
+          </div>
         </div>
+
         <div class="field-group">
           <label for="authPassword" class="field-label">Password</label>
-          <input id="authPassword" type="password" class="text-input" required minlength="6" placeholder="Minimal 6 karakter" />
+          <div class="input-icon-wrap">
+            <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <input id="authPassword" type="password" class="text-input has-icon has-action" autocomplete="current-password" required minlength="6" placeholder="Minimal 6 karakter" />
+            <button id="togglePasswordBtn" type="button" class="input-eye-btn" aria-label="Tampilkan atau sembunyikan password" title="Tampilkan password">
+              <svg id="eyeIconShow" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg id="eyeIconHide" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            </button>
+          </div>
+          <p id="authPasswordHint" class="field-help hidden">Gunakan minimal 6 karakter kombinasi huruf &amp; angka.</p>
         </div>
-        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block">Masuk</button>
+
+        <div id="authRegisterPerks" class="auth-perks hidden">
+          <span>✓ 5 proses gratis setiap hari</span>
+          <span>✓ Riwayat transaksi tersimpan</span>
+          <span>✓ Bisa upgrade Pro kapan saja</span>
+        </div>
+
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block btn-lg">Masuk</button>
       </form>
+
+      <div class="auth-switch-footer">
+        <span id="authSwitchText">Belum punya akun?</span>
+        <button id="authSwitchLink" type="button" class="link-btn">Daftar gratis sekarang</button>
+      </div>
     </div>
   </div>
 
   <!-- ==================== MODAL: PRICING & MIDTRANS UPGRADE ==================== -->
   <div id="pricingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pricingTitle">
-    <div class="modal-card modal-lg">
-      <div class="modal-header">
-        <div>
-          <h3 id="pricingTitle">Paket Langganan Kompress Studio Pro</h3>
-          <p class="muted-sm">Pembayaran otomatis via Midtrans (QRIS, Virtual Account Bank, GoPay/OVO/Dana, Kartu Kredit).</p>
-        </div>
-        <button type="button" class="icon-btn modal-close" data-close-modal="pricingModal">✕</button>
+    <div class="modal-card modal-pricing">
+      <button type="button" class="icon-btn modal-close-float" data-close-modal="pricingModal" aria-label="Tutup">✕</button>
+
+      <div class="pricing-hero">
+        <span class="pricing-eyebrow">★ Kompress Studio Pro</span>
+        <h3 id="pricingTitle">Pilih Paket yang Sesuai Kebutuhan Anda</h3>
+        <p class="muted-sm">Buka seluruh fitur Nitro PDF Pro — Editor Visual, Tanda Tangan Digital, PDF → Word, OCR Indonesia &amp; Inggris, hingga 100 MB per file.</p>
       </div>
 
-      <div id="pricingAlert" class="alert hidden"></div>
+      <div id="pricingCurrentBanner" class="current-plan-banner hidden"></div>
+      <div id="pricingAlert" class="alert hidden" role="alert"></div>
       <div id="pricingGrid" class="pricing-grid"></div>
 
+      <div class="payment-trust-bar">
+        <div class="trust-methods">
+          <span class="trust-label">Pembayaran didukung Midtrans:</span>
+          <span class="pay-badge">QRIS</span>
+          <span class="pay-badge">BCA / Mandiri / BNI / BRI VA</span>
+          <span class="pay-badge">GoPay</span>
+          <span class="pay-badge">OVO / DANA</span>
+          <span class="pay-badge">Kartu Kredit &amp; Debit</span>
+        </div>
+        <p class="trust-note">🔒 Transaksi terenkripsi &amp; paket Pro aktif otomatis dalam hitungan detik setelah pembayaran berhasil.</p>
+      </div>
+
       <div id="billingHistoryWrap" class="card-section hidden">
-        <h4>Riwayat Transaksi Saya</h4>
+        <div class="section-header">
+          <h4 class="history-title">Riwayat Transaksi Saya</h4>
+        </div>
         <div id="billingHistoryList" class="table-wrap"></div>
       </div>
     </div>

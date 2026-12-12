@@ -9,6 +9,7 @@
     plans: [],
     midtrans: { configured: false, clientKey: null, snapJsUrl: null },
     authMode: 'login',
+    pendingPlanCode: null,
   };
 
   let snapScriptLoaded = false;
@@ -16,15 +17,18 @@
   const els = {
     quotaBadge: document.getElementById('quotaBadge'),
     openPricingBtn: document.getElementById('openPricingBtn'),
+    pricingBtnText: document.getElementById('pricingBtnText'),
     openAdminBtn: document.getElementById('openAdminBtn'),
     openAuthBtn: document.getElementById('openAuthBtn'),
     userChip: document.getElementById('userChip'),
+    userAvatar: document.getElementById('userAvatar'),
     userNameLabel: document.getElementById('userNameLabel'),
     userPlanTag: document.getElementById('userPlanTag'),
     logoutBtn: document.getElementById('logoutBtn'),
 
     authModal: document.getElementById('authModal'),
     authModalTitle: document.getElementById('authModalTitle'),
+    authModalSubtitle: document.getElementById('authModalSubtitle'),
     authTabs: document.querySelectorAll('[data-auth-tab]'),
     authAlert: document.getElementById('authAlert'),
     authForm: document.getElementById('authForm'),
@@ -32,9 +36,17 @@
     authName: document.getElementById('authName'),
     authEmail: document.getElementById('authEmail'),
     authPassword: document.getElementById('authPassword'),
+    authPasswordHint: document.getElementById('authPasswordHint'),
+    authRegisterPerks: document.getElementById('authRegisterPerks'),
+    togglePasswordBtn: document.getElementById('togglePasswordBtn'),
+    eyeIconShow: document.getElementById('eyeIconShow'),
+    eyeIconHide: document.getElementById('eyeIconHide'),
     authSubmitBtn: document.getElementById('authSubmitBtn'),
+    authSwitchText: document.getElementById('authSwitchText'),
+    authSwitchLink: document.getElementById('authSwitchLink'),
 
     pricingModal: document.getElementById('pricingModal'),
+    pricingCurrentBanner: document.getElementById('pricingCurrentBanner'),
     pricingAlert: document.getElementById('pricingAlert'),
     pricingGrid: document.getElementById('pricingGrid'),
     billingHistoryWrap: document.getElementById('billingHistoryWrap'),
@@ -69,14 +81,42 @@
     return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
   }
 
+  function getInitials(name) {
+    const parts = String(name || 'U')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length === 0) return 'U';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function syncBodyScroll() {
+    const anyOpen = Array.from(document.querySelectorAll('.modal-backdrop')).some(
+      (el) => !el.classList.contains('hidden')
+    );
+    document.body.style.overflow = anyOpen ? 'hidden' : '';
+  }
+
   function openModal(id) {
     const el = document.getElementById(id);
-    if (el) el.classList.remove('hidden');
+    if (el) {
+      el.classList.remove('hidden');
+      syncBodyScroll();
+    }
   }
 
   function closeModal(id) {
     const el = document.getElementById(id);
-    if (el) el.classList.add('hidden');
+    if (el) {
+      el.classList.add('hidden');
+      syncBodyScroll();
+    }
+  }
+
+  function closeAllModals() {
+    document.querySelectorAll('.modal-backdrop').forEach((m) => m.classList.add('hidden'));
+    syncBodyScroll();
   }
 
   function renderSessionBar() {
@@ -84,11 +124,14 @@
     els.quotaBadge.textContent = saasState.isPro
       ? `Pro · ${u.remaining} kuota hari ini`
       : `Kuota: ${u.remaining}/${u.dailyQuota} hari ini`;
-    els.quotaBadge.className = `pill ${saasState.isPro ? 'pill-pro' : u.remaining === 0 ? 'pill-warning' : 'pill-muted'}`;
+    els.quotaBadge.className = `pill ${
+      saasState.isPro ? 'pill-pro' : u.remaining === 0 ? 'pill-warning' : 'pill-muted'
+    }`;
 
     if (saasState.authenticated && saasState.user) {
       els.openAuthBtn.classList.add('hidden');
       els.userChip.classList.remove('hidden');
+      els.userAvatar.textContent = getInitials(saasState.user.name);
       els.userNameLabel.textContent = saasState.user.name;
       els.userPlanTag.textContent =
         saasState.user.role === 'admin'
@@ -98,12 +141,16 @@
           : 'GRATIS';
       els.userPlanTag.className = `tag ${saasState.isPro ? 'tag-saved' : ''}`;
       els.openAdminBtn.classList.toggle('hidden', saasState.user.role !== 'admin');
-      els.openPricingBtn.textContent = saasState.isPro ? '★ Kelola Langganan' : '★ Upgrade Pro';
+      if (els.pricingBtnText) {
+        els.pricingBtnText.textContent = saasState.isPro ? 'Langganan Pro' : 'Upgrade Pro';
+      }
     } else {
       els.openAuthBtn.classList.remove('hidden');
       els.userChip.classList.add('hidden');
       els.openAdminBtn.classList.add('hidden');
-      els.openPricingBtn.textContent = '★ Upgrade Pro';
+      if (els.pricingBtnText) {
+        els.pricingBtnText.textContent = 'Upgrade Pro';
+      }
     }
 
     window.dispatchEvent(new CustomEvent('kompress:session', { detail: saasState }));
@@ -126,20 +173,43 @@
     }
   }
 
+  function resetPasswordVisibility() {
+    els.authPassword.type = 'password';
+    els.eyeIconShow.classList.remove('hidden');
+    els.eyeIconHide.classList.add('hidden');
+  }
+
   function setAuthMode(mode) {
     saasState.authMode = mode;
+    const isReg = mode === 'register';
     els.authTabs.forEach((b) => b.classList.toggle('active', b.dataset.authTab === mode));
-    els.authNameWrap.classList.toggle('hidden', mode !== 'register');
-    els.authName.required = mode === 'register';
-    els.authModalTitle.textContent = mode === 'register' ? 'Daftar Akun Baru' : 'Masuk ke Akun Anda';
-    els.authSubmitBtn.textContent = mode === 'register' ? 'Daftar Sekarang' : 'Masuk';
+    els.authNameWrap.classList.toggle('hidden', !isReg);
+    els.authName.required = isReg;
+    els.authPassword.autocomplete = isReg ? 'new-password' : 'current-password';
+    els.authPasswordHint.classList.toggle('hidden', !isReg);
+    els.authRegisterPerks.classList.toggle('hidden', !isReg);
+    els.authModalTitle.textContent = isReg ? 'Buat Akun Gratis' : 'Selamat Datang Kembali';
+    els.authModalSubtitle.textContent = isReg
+      ? 'Daftar cepat dalam 10 detik untuk kuota lebih besar & fitur Pro.'
+      : 'Masuk untuk mengakses kuota harian dan langganan Pro Anda.';
+    els.authSubmitBtn.textContent = isReg ? 'Daftar Sekarang' : 'Masuk';
+    els.authSwitchText.textContent = isReg ? 'Sudah punya akun?' : 'Belum punya akun?';
+    els.authSwitchLink.textContent = isReg ? 'Masuk di sini' : 'Daftar gratis sekarang';
     els.authAlert.classList.add('hidden');
+    resetPasswordVisibility();
+
+    setTimeout(() => {
+      if (isReg) els.authName.focus();
+      else els.authEmail.focus();
+    }, 50);
   }
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
     els.authAlert.classList.add('hidden');
+    const origText = els.authSubmitBtn.textContent;
     els.authSubmitBtn.disabled = true;
+    els.authSubmitBtn.textContent = saasState.authMode === 'register' ? 'Mendaftarkan...' : 'Memeriksa...';
 
     const endpoint = saasState.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
     const body = {
@@ -159,17 +229,25 @@
       const data = await res.json();
       if (!res.ok) {
         els.authAlert.textContent = data.error || 'Autentikasi gagal.';
+        els.authAlert.className = 'alert';
         els.authAlert.classList.remove('hidden');
       } else {
         await refreshSession();
         els.authForm.reset();
         closeModal('authModal');
+        if (saasState.pendingPlanCode) {
+          const planCode = saasState.pendingPlanCode;
+          saasState.pendingPlanCode = null;
+          openPricing(`Akun berhasil masuk! Klik tombol pada paket pilihan Anda (${planCode}) untuk melanjutkan pembayaran.`);
+        }
       }
     } catch {
       els.authAlert.textContent = 'Gagal terhubung ke server.';
+      els.authAlert.className = 'alert';
       els.authAlert.classList.remove('hidden');
     } finally {
       els.authSubmitBtn.disabled = false;
+      els.authSubmitBtn.textContent = origText;
     }
   }
 
@@ -189,8 +267,49 @@
     });
   }
 
+  function renderCurrentPlanBanner() {
+    if (!saasState.authenticated || !saasState.user) {
+      els.pricingCurrentBanner.className = 'current-plan-banner';
+      els.pricingCurrentBanner.innerHTML = `
+        <div>
+          <strong>Mode Tamu</strong> · Sisa kuota hari ini: <strong>${saasState.usage.remaining}/${saasState.usage.dailyQuota}</strong> proses.
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="bannerLoginBtn">Masuk / Daftar Gratis</button>
+      `;
+      els.pricingCurrentBanner.classList.remove('hidden');
+      const btn = document.getElementById('bannerLoginBtn');
+      if (btn) {
+        btn.addEventListener('click', () => {
+          closeModal('pricingModal');
+          setAuthMode('register');
+          openModal('authModal');
+        });
+      }
+      return;
+    }
+
+    const isPro = saasState.isPro;
+    const expText = saasState.user.planExpiresAt
+      ? `Aktif hingga <strong>${formatDate(saasState.user.planExpiresAt)}</strong>`
+      : saasState.user.role === 'admin'
+      ? 'Akses penuh Administrator'
+      : 'Paket dasar tanpa batas waktu';
+
+    els.pricingCurrentBanner.className = `current-plan-banner ${isPro ? 'is-pro' : ''}`;
+    els.pricingCurrentBanner.innerHTML = `
+      <div>
+        <strong>${saasState.user.name}</strong> (${saasState.user.email}) ·
+        Paket saat ini: <span class="tag ${isPro ? 'tag-saved' : ''}">${saasState.plan ? saasState.plan.name : saasState.user.planCode}</span>
+      </div>
+      <div class="muted-sm">${expText} · Sisa kuota hari ini: <strong>${saasState.usage.remaining}</strong></div>
+    `;
+    els.pricingCurrentBanner.classList.remove('hidden');
+  }
+
   async function openPricing(reasonMessage = '') {
     openModal('pricingModal');
+    renderCurrentPlanBanner();
+
     if (reasonMessage) {
       els.pricingAlert.textContent = reasonMessage;
       els.pricingAlert.className = 'alert info';
@@ -204,6 +323,14 @@
       const data = await res.json();
       saasState.plans = data.plans || [];
       saasState.midtrans = data.midtrans || saasState.midtrans;
+
+      if (!reasonMessage && !saasState.midtrans.configured) {
+        els.pricingAlert.textContent =
+          'Pembayaran otomatis Midtrans belum diaktifkan di server (.env). Anda tetap bisa melihat rincian paket atau menghubungi Admin untuk aktivasi manual.';
+        els.pricingAlert.className = 'alert info';
+        els.pricingAlert.classList.remove('hidden');
+      }
+
       renderPricingGrid();
       if (saasState.authenticated) {
         loadMyBillingHistory();
@@ -220,56 +347,105 @@
   function renderPricingGrid() {
     els.pricingGrid.innerHTML = '';
     const activeCode = saasState.user ? saasState.user.planCode : 'free';
+    const checkSvg = `<svg class="check-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 
     for (const plan of saasState.plans) {
       const card = document.createElement('div');
-      const isFeatured = plan.code === 'pro_monthly';
-      card.className = `plan-card ${isFeatured ? 'featured' : ''}`;
+      const isPopular = plan.code === 'pro_monthly';
+      const isYearly = plan.code === 'pro_yearly';
+      card.className = `plan-card ${isPopular ? 'popular' : isYearly ? 'best-value' : ''}`;
 
-      const periodLabel =
-        plan.duration_days >= 360 ? '/tahun' : plan.duration_days > 0 ? `/${plan.duration_days} hari` : '/selamanya';
+      if (isPopular) {
+        const ribbon = document.createElement('span');
+        ribbon.className = 'plan-ribbon';
+        ribbon.textContent = 'Paling Populer';
+        card.appendChild(ribbon);
+      } else if (isYearly) {
+        const ribbon = document.createElement('span');
+        ribbon.className = 'plan-ribbon ribbon-green';
+        ribbon.textContent = 'Paling Hemat';
+        card.appendChild(ribbon);
+      }
 
-      const title = document.createElement('strong');
+      const title = document.createElement('div');
+      title.className = 'plan-head-title';
       title.textContent = plan.name;
 
+      const periodLabel =
+        plan.duration_days >= 360
+          ? '/ tahun'
+          : plan.duration_days > 0
+          ? `/ ${plan.duration_days} hari`
+          : '/ selamanya';
+
+      const priceWrap = document.createElement('div');
+      priceWrap.className = 'plan-price-wrap';
       const price = document.createElement('div');
       price.className = 'plan-price';
-      price.innerHTML = `${plan.price_idr === 0 ? 'Gratis' : formatIdr(plan.price_idr)} <span>${periodLabel}</span>`;
+      price.innerHTML = `${plan.price_idr === 0 ? 'Rp 0' : formatIdr(plan.price_idr)} <span>${periodLabel}</span>`;
+      priceWrap.appendChild(price);
+
+      if (isYearly && plan.price_idr > 0) {
+        const perMonth = document.createElement('div');
+        perMonth.className = 'plan-per-month';
+        perMonth.textContent = `Setara ${formatIdr(Math.round(plan.price_idr / 12))} / bulan`;
+        priceWrap.appendChild(perMonth);
+      } else if (isPopular) {
+        const note = document.createElement('div');
+        note.className = 'muted-sm';
+        note.textContent = 'Fleksibel tanpa perpanjangan paksa';
+        priceWrap.appendChild(note);
+      } else {
+        const note = document.createElement('div');
+        note.className = 'muted-sm';
+        note.textContent = 'Cocok untuk kebutuhan harian ringan';
+        priceWrap.appendChild(note);
+      }
+
+      const specs = document.createElement('div');
+      specs.className = 'plan-specs';
+      specs.innerHTML = `
+        <span class="plan-spec-chip">${plan.daily_quota} proses/hari</span>
+        <span class="plan-spec-chip">Maks ${plan.max_file_mb} MB</span>
+        <span class="plan-spec-chip">${plan.max_batch_files} batch</span>
+      `;
 
       const list = document.createElement('ul');
-      list.className = 'plan-features';
+      list.className = 'plan-check-list';
       for (const feat of plan.features || []) {
         const li = document.createElement('li');
-        li.textContent = feat;
+        li.innerHTML = `${checkSvg}<span></span>`;
+        li.querySelector('span').textContent = feat;
         list.appendChild(li);
       }
 
       const btn = document.createElement('button');
       btn.type = 'button';
       if (plan.price_idr === 0) {
-        btn.className = 'btn btn-secondary';
+        btn.className = 'btn btn-secondary plan-cta';
         btn.disabled = true;
-        btn.textContent = activeCode === 'free' ? 'Paket Saat Ini' : 'Paket Dasar';
+        btn.textContent = activeCode === 'free' ? 'Paket Anda Saat Ini' : 'Paket Dasar';
       } else {
-        btn.className = 'btn btn-primary';
+        btn.className = `btn ${isPopular ? 'btn-pro' : 'btn-primary'} plan-cta`;
         btn.textContent =
           activeCode === plan.code
-            ? 'Perpanjang via Midtrans'
-            : 'Berlangganan via Midtrans';
+            ? 'Perpanjang Paket Sekarang'
+            : `Pilih ${plan.name}`;
         btn.addEventListener('click', () => startCheckout(plan.code, btn));
       }
 
-      card.append(title, price, list, btn);
+      card.append(title, priceWrap, specs, list, btn);
       els.pricingGrid.appendChild(card);
     }
   }
 
   async function startCheckout(planCode, btnEl) {
     if (!saasState.authenticated) {
+      saasState.pendingPlanCode = planCode;
       closeModal('pricingModal');
       setAuthMode('register');
       openModal('authModal');
-      els.authAlert.textContent = 'Daftar atau masuk terlebih dahulu untuk berlangganan paket Pro.';
+      els.authAlert.textContent = 'Daftar atau masuk terlebih dahulu untuk melanjutkan pembayaran paket Pro.';
       els.authAlert.className = 'alert info';
       els.authAlert.classList.remove('hidden');
       return;
@@ -277,7 +453,7 @@
 
     const origText = btnEl.textContent;
     btnEl.disabled = true;
-    btnEl.textContent = 'Menyiapkan Midtrans...';
+    btnEl.textContent = 'Menyiapkan pembayaran...';
     els.pricingAlert.classList.add('hidden');
 
     try {
@@ -301,7 +477,7 @@
             await pollOrderStatus(data.orderId);
           },
           onPending: async () => {
-            els.pricingAlert.textContent = `Menunggu pembayaran untuk Order ${data.orderId}. Paket aktif otomatis setelah lunas.`;
+            els.pricingAlert.textContent = `Menunggu pembayaran Order ${data.orderId}. Paket Pro otomatis aktif begitu pembayaran diterima.`;
             els.pricingAlert.className = 'alert info';
             els.pricingAlert.classList.remove('hidden');
             loadMyBillingHistory();
@@ -314,9 +490,10 @@
         });
       } else if (data.redirectUrl) {
         window.open(data.redirectUrl, '_blank', 'noopener');
-        els.pricingAlert.textContent = `Halaman pembayaran Midtrans dibuka di tab baru (Order ${data.orderId}).`;
+        els.pricingAlert.textContent = `Halaman pembayaran Midtrans dibuka di tab baru (Order ${data.orderId}). Klik "Cek Status" setelah selesai membayar.`;
         els.pricingAlert.className = 'alert info';
         els.pricingAlert.classList.remove('hidden');
+        loadMyBillingHistory();
       }
     } catch {
       els.pricingAlert.textContent = 'Koneksi gagal saat menghubungi server pembayaran.';
@@ -334,7 +511,14 @@
       const data = await res.json();
       if (data.status === 'paid') {
         await refreshSession();
-        els.pricingAlert.textContent = 'Pembayaran berhasil! Paket Pro Anda sudah aktif.';
+        renderCurrentPlanBanner();
+        renderPricingGrid();
+        els.pricingAlert.textContent = 'Pembayaran berhasil dikonfirmasi! Paket Pro Anda sudah aktif.';
+        els.pricingAlert.className = 'alert info';
+        els.pricingAlert.classList.remove('hidden');
+        loadMyBillingHistory();
+      } else {
+        els.pricingAlert.textContent = `Status Order ${orderId}: ${data.status}.`;
         els.pricingAlert.className = 'alert info';
         els.pricingAlert.classList.remove('hidden');
         loadMyBillingHistory();
@@ -354,23 +538,38 @@
         return;
       }
       els.billingHistoryWrap.classList.remove('hidden');
-      els.billingHistoryList.innerHTML = `
-        <table class="data-table">
-          <thead><tr><th>Order ID</th><th>Paket</th><th>Nominal</th><th>Status</th><th>Tanggal</th></tr></thead>
-          <tbody>
-            ${transactions
-              .map(
-                (t) => `<tr>
-                  <td><code>${t.order_id}</code></td>
-                  <td>${t.plan_code}</td>
-                  <td>${formatIdr(t.amount_idr)}</td>
-                  <td><span class="tag ${t.status === 'paid' ? 'tag-saved' : t.status === 'pending' ? 'tag-warn' : 'tag-error'}">${t.status}</span></td>
-                  <td>${formatDate(t.created_at)}</td>
-                </tr>`
-              )
-              .join('')}
-          </tbody>
-        </table>`;
+      const table = document.createElement('table');
+      table.className = 'data-table';
+      table.innerHTML = `<thead><tr><th>Order ID</th><th>Paket</th><th>Nominal</th><th>Status</th><th>Tanggal</th><th>Aksi</th></tr></thead>`;
+      const tbody = document.createElement('tbody');
+
+      for (const t of transactions) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><code>${t.order_id}</code></td>
+          <td>${t.plan_code}</td>
+          <td>${formatIdr(t.amount_idr)}</td>
+          <td><span class="tag ${t.status === 'paid' ? 'tag-saved' : t.status === 'pending' ? 'tag-warn' : 'tag-error'}">${t.status}</span></td>
+          <td>${formatDate(t.created_at)}</td>
+        `;
+        const actTd = document.createElement('td');
+        if (t.status === 'pending') {
+          const checkBtn = document.createElement('button');
+          checkBtn.type = 'button';
+          checkBtn.className = 'btn btn-secondary btn-sm';
+          checkBtn.textContent = 'Cek Status';
+          checkBtn.addEventListener('click', () => pollOrderStatus(t.order_id));
+          actTd.appendChild(checkBtn);
+        } else {
+          actTd.textContent = '-';
+        }
+        tr.appendChild(actTd);
+        tbody.appendChild(tr);
+      }
+
+      table.appendChild(tbody);
+      els.billingHistoryList.innerHTML = '';
+      els.billingHistoryList.appendChild(table);
     } catch {
       // Ignore
     }
@@ -442,7 +641,12 @@
       body: JSON.stringify({ planCode, durationDays, recordManualTransaction: planCode !== 'free' }),
     });
     if (res.ok) {
-      await Promise.all([loadAdminOverview(), loadAdminUsers(els.adminUserSearch.value), loadAdminTransactions(), refreshSession()]);
+      await Promise.all([
+        loadAdminOverview(),
+        loadAdminUsers(els.adminUserSearch.value),
+        loadAdminTransactions(),
+        refreshSession(),
+      ]);
     }
   }
 
@@ -514,7 +718,9 @@
         });
         saveBtn.disabled = false;
         saveBtn.textContent = r.ok ? 'Tersimpan ✓' : 'Gagal';
-        setTimeout(() => { saveBtn.textContent = 'Simpan Perubahan'; }, 1500);
+        setTimeout(() => {
+          saveBtn.textContent = 'Simpan Perubahan';
+        }, 1500);
       });
       box.appendChild(saveBtn);
       els.adminPlansList.appendChild(box);
@@ -534,6 +740,15 @@
   });
 
   els.authTabs.forEach((b) => b.addEventListener('click', () => setAuthMode(b.dataset.authTab)));
+  els.authSwitchLink.addEventListener('click', () => {
+    setAuthMode(saasState.authMode === 'login' ? 'register' : 'login');
+  });
+  els.togglePasswordBtn.addEventListener('click', () => {
+    const isHidden = els.authPassword.type === 'password';
+    els.authPassword.type = isHidden ? 'text' : 'password';
+    els.eyeIconShow.classList.toggle('hidden', isHidden);
+    els.eyeIconHide.classList.toggle('hidden', !isHidden);
+  });
   els.authForm.addEventListener('submit', handleAuthSubmit);
 
   els.adminTabs.forEach((b) => {
@@ -554,11 +769,16 @@
   });
   document.querySelectorAll('.modal-backdrop').forEach((bg) => {
     bg.addEventListener('click', (e) => {
-      if (e.target === bg) bg.classList.add('hidden');
+      if (e.target === bg) {
+        bg.classList.add('hidden');
+        syncBodyScroll();
+      }
     });
   });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeAllModals();
+  });
 
-  // Expose helper for app.js & pdf-studio.js
   window.KompressSaas = {
     state: saasState,
     refreshSession,
@@ -576,7 +796,6 @@
     },
   };
 
-  // Check if returning from Midtrans redirect URL
   const params = new URLSearchParams(window.location.search);
   const finishOrder = params.get('order_id');
   refreshSession().then(() => {
