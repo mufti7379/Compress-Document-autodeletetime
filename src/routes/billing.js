@@ -43,6 +43,20 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
         midtransRedirectUrl: snap.redirectUrl,
       });
 
+      await db
+        .recordPaymentLog({
+          orderId,
+          userId: req.user.id,
+          eventType: 'checkout_created',
+          source: 'snap_checkout',
+          status: 'pending',
+          amountIdr: plan.price_idr,
+          message: `Checkout Midtrans dibuat untuk paket ${plan.name} (Rp ${plan.price_idr.toLocaleString('id-ID')})`,
+          payload: { orderId, planCode: plan.code, amountIdr: plan.price_idr },
+          clientIp: req.clientIp || '',
+        })
+        .catch(() => {});
+
       return res.json({
         orderId,
         planCode: plan.code,
@@ -52,6 +66,17 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
         midtrans: midtrans.getClientInfo(),
       });
     } catch (err) {
+      await db
+        .recordPaymentLog({
+          userId: req.user ? req.user.id : null,
+          eventType: 'checkout_error',
+          source: 'snap_checkout',
+          status: 'error',
+          message: err.message || 'Gagal membuat transaksi Midtrans',
+          payload: { planCode: req.body?.planCode || null },
+          clientIp: req.clientIp || '',
+        })
+        .catch(() => {});
       return res.status(400).json({ error: err.message || 'Gagal memulai pembayaran Midtrans.' });
     }
   });
@@ -68,16 +93,60 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
       });
 
       if (!validSig) {
+        await db
+          .recordPaymentLog({
+            orderId: body.order_id || null,
+            eventType: 'webhook_invalid_sig',
+            source: 'midtrans_webhook',
+            status: 'rejected',
+            paymentType: body.payment_type || null,
+            amountIdr: Number(body.gross_amount || 0),
+            message: 'Webhook ditolak: signature SHA-512 tidak valid',
+            payload: body,
+            clientIp: req.clientIp || '',
+          })
+          .catch(() => {});
         return res.status(403).json({ error: 'Invalid Midtrans signature.' });
       }
 
       const tx = await db.findTransactionByOrderId(body.order_id);
       if (!tx) {
+        await db
+          .recordPaymentLog({
+            orderId: body.order_id || null,
+            eventType: 'webhook_received',
+            source: 'midtrans_webhook',
+            status: 'error',
+            paymentType: body.payment_type || null,
+            amountIdr: Number(body.gross_amount || 0),
+            message: 'Webhook diterima tetapi order_id tidak ditemukan di database',
+            payload: body,
+            clientIp: req.clientIp || '',
+          })
+          .catch(() => {});
         return res.status(404).json({ error: 'Order tidak ditemukan.' });
       }
 
       const mapped = midtrans.mapTransactionStatus(body.transaction_status, body.fraud_status);
-      await applyMidtransStatus(db, tx, mapped, body.payment_type, body);
+      await db
+        .recordPaymentLog({
+          orderId: tx.order_id,
+          userId: tx.user_id,
+          eventType: 'webhook_received',
+          source: 'midtrans_webhook',
+          status: mapped,
+          paymentType: body.payment_type || null,
+          amountIdr: tx.amount_idr,
+          message: `Webhook Midtrans: transaction_status=${body.transaction_status || '-'} (${body.payment_type || '-'})`,
+          payload: body,
+          clientIp: req.clientIp || '',
+        })
+        .catch(() => {});
+
+      await applyMidtransStatus(db, tx, mapped, body.payment_type, body, {
+        source: 'midtrans_webhook',
+        clientIp: req.clientIp || '',
+      });
 
       return res.json({ received: true, status: mapped });
     } catch (err) {
@@ -100,7 +169,10 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
             remote.fraud_status
           );
           if (mapped !== tx.status) {
-            tx = await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote);
+            tx = await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote, {
+              source: 'status_poll',
+              clientIp: req.clientIp || '',
+            });
           }
         }
       }

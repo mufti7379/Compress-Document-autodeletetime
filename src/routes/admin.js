@@ -51,16 +51,36 @@ function createAdminRouter({ db, authMiddleware }) {
       const updated = await db.updateUserPlan(userId, { planCode, planExpiresAt, role });
       if (!updated) return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
 
+      let manualOrderId = null;
       if (req.body.recordManualTransaction && planCode && planCode !== 'free') {
         const plan = await db.getPlan(planCode);
+        manualOrderId = `MAN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
         await db.createTransaction({
-          orderId: `MAN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          orderId: manualOrderId,
           userId,
           planCode,
           amountIdr: plan ? plan.price_idr : 0,
           status: 'paid',
         });
       }
+
+      await db
+        .recordPaymentLog({
+          orderId: manualOrderId,
+          userId,
+          eventType: 'manual_grant',
+          source: 'admin_manual',
+          status: planCode === 'free' ? 'cancelled' : 'paid',
+          paymentType: 'admin_manual',
+          amountIdr: planCode && planCode !== 'free' ? (await db.getPlan(planCode))?.price_idr || 0 : 0,
+          message:
+            planCode === 'free'
+              ? `Admin ${req.user.email} mengembalikan akun ke paket Gratis`
+              : `Admin ${req.user.email} mengaktifkan paket ${planCode} (${durationDays || 30} hari)`,
+          payload: { adminId: req.user.id, planCode, durationDays, role },
+          clientIp: req.clientIp || '',
+        })
+        .catch(() => {});
 
       return res.json({ user: updated });
     } catch (err) {
@@ -72,6 +92,19 @@ function createAdminRouter({ db, authMiddleware }) {
     try {
       const transactions = await db.listTransactions({ limit: 150 });
       return res.json({ transactions });
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/payment-logs', async (req, res) => {
+    try {
+      const logs = await db.listPaymentLogs({
+        eventType: req.query.event || '',
+        search: req.query.q || '',
+        limit: Math.min(300, Number(req.query.limit || 200)),
+      });
+      return res.json({ logs });
     } catch (err) {
       return res.status(500).json({ error: err.message });
     }

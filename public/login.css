@@ -1,17 +1,17 @@
 :root {
-  --am-primary: #059669;
-  --am-primary-dark: #047857;
-  --am-primary-soft: #ecfdf5;
-  --am-panel-from: #34d399;
-  --am-panel-to: #059669;
-  --am-text: #111827;
-  --am-muted: #6b7280;
-  --am-line: #e5e7eb;
-  --am-placeholder: #9ca3af;
+  --am-primary: #4f46e5;
+  --am-primary-dark: #4338ca;
+  --am-primary-soft: #eef2ff;
+  --am-panel-from: #6366f1;
+  --am-panel-to: #4f46e5;
+  --am-text: #0f172a;
+  --am-muted: #64748b;
+  --am-line: #e2e8f0;
+  --am-placeholder: #94a3b8;
   --am-danger-bg: #fef2f2;
-  --am-danger-text: #b91c1c;
+  --am-danger-text: #dc2626;
   --am-ok-bg: #ecfdf5;
-  --am-ok-text: #047857;
+  --am-ok-text: #059669;
 }
 
 *,
@@ -41,9 +41,9 @@ body {
   justify-content: center;
   padding: 24px;
   background:
-    radial-gradient(circle at 10% 10%, #d1fae5 0, transparent 45%),
-    radial-gradient(circle at 90% 90%, #ccfbf1 0, transparent 45%),
-    #f0fdf4;
+    radial-gradient(circle at 10% 10%, #e0e7ff 0, transparent 45%),
+    radial-gradient(circle at 90% 90%, #ede9fe 0, transparent 45%),
+    #f4f6fb;
 }
 
 /* Floating Split-Screen Card with Inset Frame */
@@ -56,8 +56,8 @@ body {
   background: #ffffff;
   border-radius: 36px;
   box-shadow:
-    0 30px 80px -20px rgba(5, 150, 105, 0.35),
-    0 8px 24px rgba(0, 0, 0, 0.06);
+    0 30px 80px -20px rgba(79, 70, 229, 0.32),
+    0 8px 24px rgba(15, 23, 42, 0.06);
 }
 
 /* Left Brand/Hero Panel */
@@ -110,14 +110,14 @@ body {
   color: var(--am-text);
   position: relative;
   z-index: 2;
-  box-shadow: 0 8px 20px -6px rgba(4, 120, 87, 0.28);
+  box-shadow: 0 8px 20px -6px rgba(67, 56, 202, 0.28);
 }
 
 .am-brand-mark {
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #10b981, #059669);
+  background: linear-gradient(135deg, #4f46e5, #6366f1);
   color: #ffffff;
   display: grid;
   place-items: center;
@@ -197,7 +197,7 @@ body {
   align-items: center;
   justify-content: center;
   color: #ffffff;
-  box-shadow: 0 20px 40px -12px rgba(4, 120, 87, 0.5);
+  box-shadow: 0 20px 40px -12px rgba(67, 56, 202, 0.5);
 }
 
 .am-chip {
@@ -210,7 +210,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 12px 24px -8px rgba(4, 120, 87, 0.45);
+  box-shadow: 0 12px 24px -8px rgba(67, 56, 202, 0.45);
   animation: am-float 5s ease-in-out infinite;
 }
 
@@ -413,7 +413,7 @@ body {
   font-size: 15px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 12px 24px -10px rgba(5, 150, 105, 0.7);
+  box-shadow: 0 12px 24px -10px rgba(79, 70, 229, 0.7);
   transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
 }
 

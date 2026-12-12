@@ -122,7 +122,7 @@ function createMidtransService(cfg = config) {
 
 const activatingOrders = new Set();
 
-async function applyMidtransStatus(db, tx, newStatus, paymentType, rawPayload) {
+async function applyMidtransStatus(db, tx, newStatus, paymentType, rawPayload, meta = {}) {
   if (!tx) return null;
   if (activatingOrders.has(tx.order_id)) {
     return db.findTransactionByOrderId(tx.order_id);
@@ -131,6 +131,7 @@ async function applyMidtransStatus(db, tx, newStatus, paymentType, rawPayload) {
   try {
     const freshTx = (await db.findTransactionByOrderId(tx.order_id)) || tx;
     const alreadyPaid = freshTx.status === 'paid';
+    const source = meta.source || 'midtrans_webhook';
 
     const updatedTx = await db.updateTransaction(freshTx.order_id, {
       status: alreadyPaid ? 'paid' : newStatus,
@@ -154,7 +155,37 @@ async function applyMidtransStatus(db, tx, newStatus, paymentType, rawPayload) {
           planCode: plan.code,
           planExpiresAt: nextExp,
         });
+
+        await db
+          .recordPaymentLog({
+            orderId: freshTx.order_id,
+            userId: user.id,
+            eventType: 'subscription_activated',
+            source,
+            status: 'paid',
+            paymentType: paymentType || freshTx.payment_type || null,
+            amountIdr: freshTx.amount_idr,
+            message: `Paket ${plan.name} aktif otomatis (+${durationDays} hari s/d ${nextExp.toISOString().slice(0, 10)})`,
+            payload: rawPayload,
+            clientIp: meta.clientIp || '',
+          })
+          .catch(() => {});
       }
+    } else if (newStatus !== freshTx.status) {
+      await db
+        .recordPaymentLog({
+          orderId: freshTx.order_id,
+          userId: freshTx.user_id,
+          eventType: 'status_synced',
+          source,
+          status: newStatus,
+          paymentType: paymentType || freshTx.payment_type || null,
+          amountIdr: freshTx.amount_idr,
+          message: `Status order berubah ${freshTx.status} -> ${newStatus}`,
+          payload: rawPayload,
+          clientIp: meta.clientIp || '',
+        })
+        .catch(() => {});
     }
 
     return updatedTx;
@@ -177,7 +208,9 @@ async function syncPendingTransactionsForUser(db, midtrans, userId) {
     if (remote && remote.transaction_status) {
       const mapped = midtrans.mapTransactionStatus(remote.transaction_status, remote.fraud_status);
       if (mapped !== tx.status) {
-        await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote);
+        await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote, {
+          source: 'auto_sync_me',
+        });
         if (mapped === 'paid') activatedAny = true;
       }
     }

@@ -502,7 +502,19 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(patchPlanRes.status, 200);
     const patchedPlan = await patchPlanRes.json();
     assert.strictEqual(patchedPlan.plan.price_idr, 35000);
-    console.log('✓ [Admin Panel] Overview, Revenue & Dynamic Plan Pricing OK');
+
+    // Verify Payment Logs recorded checkout, invalid webhook sig, webhook received, and subscription activation!
+    const logsRes = await fetch(`${baseUrl}/api/admin/payment-logs`, {
+      headers: { Cookie: adminCookie },
+    });
+    assert.strictEqual(logsRes.status, 200);
+    const { logs } = await logsRes.json();
+    const types = new Set(logs.map((l) => l.event_type));
+    assert.ok(types.has('checkout_created'), 'Harus ada log checkout_created');
+    assert.ok(types.has('webhook_invalid_sig'), 'Harus ada log webhook_invalid_sig');
+    assert.ok(types.has('webhook_received'), 'Harus ada log webhook_received');
+    assert.ok(types.has('subscription_activated'), 'Harus ada log subscription_activated');
+    console.log(`✓ [Admin Panel] Overview, Revenue, Pricing & Payment Logs (${logs.length} events) OK`);
 
     // 8. R2 TTL cleanup
     for (const [k, v] of objects.entries()) {

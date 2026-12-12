@@ -12,6 +12,10 @@
       title: 'Riwayat Transaksi Midtrans',
       sub: 'Pantau seluruh pembayaran QRIS, Virtual Account, E-Wallet, dan aktivasi manual.',
     },
+    'payment-logs': {
+      title: 'Logs Pembayaran & Webhook',
+      sub: 'Audit lengkap setiap event checkout Midtrans, notifikasi webhook, sinkronisasi status, aktivasi Pro, dan error.',
+    },
     plans: {
       title: 'Paket & Harga Langganan',
       sub: 'Ubah harga IDR, batas kuota harian, batas MB file, dan aktif/nonaktif paket secara live.',
@@ -22,8 +26,10 @@
     section: 'overview',
     userFilter: 'all',
     txFilter: 'all',
+    logFilter: 'all',
     users: [],
     transactions: [],
+    paymentLogs: [],
     plans: [],
     overview: null,
     health: null,
@@ -44,6 +50,7 @@
     navItems: document.querySelectorAll('.nav-item'),
     navUserCount: document.getElementById('navUserCount'),
     navPendingCount: document.getElementById('navPendingCount'),
+    navLogCount: document.getElementById('navLogCount'),
 
     adminAvatar: document.getElementById('adminAvatar'),
     adminName: document.getElementById('adminName'),
@@ -72,6 +79,11 @@
     txFilterPills: document.querySelectorAll('[data-tx-filter]'),
     txTableWrap: document.getElementById('txTableWrap'),
 
+    logSearchInput: document.getElementById('logSearchInput'),
+    logSearchBtn: document.getElementById('logSearchBtn'),
+    logFilterPills: document.querySelectorAll('[data-log-filter]'),
+    logsTableWrap: document.getElementById('logsTableWrap'),
+
     plansGrid: document.getElementById('plansGrid'),
     toast: document.getElementById('toast'),
   };
@@ -98,6 +110,20 @@
     const dt = new Date(d);
     if (Number.isNaN(dt.getTime())) return '-';
     return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function formatDateTime(d) {
+    if (!d) return '-';
+    const dt = new Date(d);
+    if (Number.isNaN(dt.getTime())) return '-';
+    return dt.toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
   }
 
   function escapeHtml(str) {
@@ -364,6 +390,90 @@
     els.txTableWrap.appendChild(table);
   }
 
+  function renderPaymentLogs() {
+    els.navLogCount.textContent = String(state.paymentLogs.length);
+    if (state.paymentLogs.length === 0) {
+      els.logsTableWrap.innerHTML = '<div class="empty-state">Belum ada log aktivitas pembayaran.</div>';
+      return;
+    }
+
+    const eventTagClass = (ev, st) => {
+      if (ev === 'subscription_activated' || st === 'paid') return 'tag-ok';
+      if (ev === 'webhook_invalid_sig' || ev === 'checkout_error' || ['failed', 'rejected', 'error'].includes(st)) return 'tag-err';
+      if (ev === 'manual_grant') return 'tag-admin';
+      if (ev.startsWith('webhook')) return 'tag-info';
+      return 'tag-warn';
+    };
+
+    const table = document.createElement('table');
+    table.className = 'data-table';
+    table.innerHTML = `<thead><tr><th>Waktu</th><th>Event</th><th>Sumber</th><th>Order / User</th><th>Status</th><th>Detail &amp; Payload</th></tr></thead>`;
+    const tbody = document.createElement('tbody');
+
+    for (const log of state.paymentLogs) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td style="white-space:nowrap">${escapeHtml(formatDateTime(log.created_at))}</td>
+        <td><span class="tag ${eventTagClass(log.event_type, log.status)}">${escapeHtml(log.event_type)}</span></td>
+        <td><span class="muted">${escapeHtml(log.source)}</span>${log.client_ip ? `<br/><small class="muted">${escapeHtml(log.client_ip)}</small>` : ''}</td>
+        <td>
+          ${log.order_id ? `<code>${escapeHtml(log.order_id)}</code><br/>` : ''}
+          <span class="muted">${escapeHtml(log.user_email || (log.user_id ? `User #${log.user_id}` : '-'))}</span>
+        </td>
+        <td>
+          ${log.status ? `<span class="tag ${log.status === 'paid' ? 'tag-ok' : log.status === 'pending' ? 'tag-warn' : 'tag-err'}">${escapeHtml(log.status)}</span>` : '-'}
+          ${log.amount_idr ? `<br/><small class="muted">${formatIdr(log.amount_idr)}</small>` : ''}
+        </td>
+      `;
+
+      const detailTd = document.createElement('td');
+      const msgDiv = document.createElement('div');
+      msgDiv.textContent = log.message || '-';
+      detailTd.appendChild(msgDiv);
+
+      if (log.payload_json) {
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'link-btn';
+        toggleBtn.style.marginTop = '4px';
+        toggleBtn.textContent = 'Lihat Payload JSON';
+
+        const pre = document.createElement('pre');
+        pre.className = 'payload-pre hidden';
+        try {
+          pre.textContent = JSON.stringify(JSON.parse(log.payload_json), null, 2);
+        } catch {
+          pre.textContent = log.payload_json;
+        }
+
+        toggleBtn.addEventListener('click', () => {
+          const isHidden = pre.classList.toggle('hidden');
+          toggleBtn.textContent = isHidden ? 'Lihat Payload JSON' : 'Tutup JSON';
+        });
+        detailTd.append(toggleBtn, pre);
+      }
+
+      tr.appendChild(detailTd);
+      tbody.appendChild(tr);
+    }
+
+    table.appendChild(tbody);
+    els.logsTableWrap.innerHTML = '';
+    els.logsTableWrap.appendChild(table);
+  }
+
+  async function loadPaymentLogs() {
+    const q = els.logSearchInput.value.trim();
+    const res = await fetch(
+      `/api/admin/payment-logs?event=${encodeURIComponent(state.logFilter)}&q=${encodeURIComponent(q)}`
+    );
+    if (res.ok) {
+      const data = await res.json();
+      state.paymentLogs = data.logs || [];
+      renderPaymentLogs();
+    }
+  }
+
   function renderPlans() {
     els.plansGrid.innerHTML = '';
     for (const p of state.plans) {
@@ -470,10 +580,13 @@
   }
 
   async function loadAllData() {
-    const [ovRes, uRes, txRes, plRes, hRes] = await Promise.all([
+    const [ovRes, uRes, txRes, logRes, plRes, hRes] = await Promise.all([
       fetch('/api/admin/overview'),
       fetch(`/api/admin/users?q=${encodeURIComponent(els.userSearchInput.value.trim())}`),
       fetch('/api/admin/transactions'),
+      fetch(
+        `/api/admin/payment-logs?event=${encodeURIComponent(state.logFilter)}&q=${encodeURIComponent(els.logSearchInput.value.trim())}`
+      ),
       fetch('/api/admin/plans'),
       fetch('/api/health'),
     ]);
@@ -481,6 +594,7 @@
     if (ovRes.ok) state.overview = await ovRes.json();
     if (uRes.ok) state.users = (await uRes.json()).users || [];
     if (txRes.ok) state.transactions = (await txRes.json()).transactions || [];
+    if (logRes.ok) state.paymentLogs = (await logRes.json()).logs || [];
     if (plRes.ok) state.plans = (await plRes.json()).plans || [];
     if (hRes.ok || hRes.status === 503) state.health = await hRes.json().catch(() => null);
 
@@ -488,6 +602,7 @@
     renderOverview();
     renderUsers();
     renderTransactions();
+    renderPaymentLogs();
     renderPlans();
   }
 
@@ -559,6 +674,19 @@
       p.classList.add('active');
       state.txFilter = p.dataset.txFilter;
       renderTransactions();
+    });
+  });
+
+  els.logSearchBtn.addEventListener('click', loadPaymentLogs);
+  els.logSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadPaymentLogs();
+  });
+  els.logFilterPills.forEach((p) => {
+    p.addEventListener('click', () => {
+      els.logFilterPills.forEach((x) => x.classList.remove('active'));
+      p.classList.add('active');
+      state.logFilter = p.dataset.logFilter;
+      loadPaymentLogs();
     });
   });
 

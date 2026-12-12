@@ -91,9 +91,11 @@ function createMemoryDb() {
   );
   const users = [];
   const transactions = [];
+  const paymentLogs = [];
   const usageLogs = [];
   let nextUserId = 1;
   let nextTxId = 1;
+  let nextPaymentLogId = 1;
   let nextUsageId = 1;
 
   return {
@@ -215,6 +217,71 @@ function createMemoryDb() {
             user_name: u ? u.name : null,
           };
         });
+    },
+    async recordPaymentLog({
+      orderId = null,
+      userId = null,
+      eventType = 'event',
+      source = 'system',
+      status = null,
+      paymentType = null,
+      amountIdr = 0,
+      message = '',
+      payload = null,
+      clientIp = '',
+    }) {
+      const entry = {
+        id: nextPaymentLogId++,
+        order_id: orderId ? String(orderId).slice(0, 80) : null,
+        user_id: userId ? Number(userId) : null,
+        event_type: String(eventType).slice(0, 50),
+        source: String(source).slice(0, 40),
+        status: status ? String(status).slice(0, 30) : null,
+        payment_type: paymentType ? String(paymentType).slice(0, 50) : null,
+        amount_idr: Number(amountIdr || 0),
+        message: String(message || '').slice(0, 500),
+        payload_json: payload ? (typeof payload === 'string' ? payload : JSON.stringify(payload)) : null,
+        client_ip: String(clientIp || '').slice(0, 64),
+        created_at: new Date(),
+      };
+      paymentLogs.push(entry);
+      return entry;
+    },
+    async listPaymentLogs({ eventType = '', search = '', limit = 200 } = {}) {
+      const q = String(search || '').toLowerCase().trim();
+      const ev = String(eventType || '').trim().toLowerCase();
+      return paymentLogs
+        .map((l) => {
+          const u = l.user_id ? users.find((x) => x.id === l.user_id) : null;
+          return {
+            ...l,
+            user_email: u ? u.email : null,
+            user_name: u ? u.name : null,
+          };
+        })
+        .filter((l) => {
+          if (ev && ev !== 'all') {
+            if (ev === 'webhook' && !l.event_type.startsWith('webhook')) return false;
+            else if (
+              ev === 'error' &&
+              !['webhook_invalid_sig', 'checkout_error'].includes(l.event_type) &&
+              !['failed', 'expired', 'cancelled', 'rejected', 'error'].includes(l.status || '')
+            ) {
+              return false;
+            } else if (ev !== 'webhook' && ev !== 'error' && l.event_type !== ev) {
+              return false;
+            }
+          }
+          if (!q) return true;
+          return (
+            String(l.order_id || '').toLowerCase().includes(q) ||
+            String(l.user_email || '').toLowerCase().includes(q) ||
+            String(l.message || '').toLowerCase().includes(q) ||
+            String(l.event_type || '').toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => b.id - a.id)
+        .slice(0, limit);
     },
     async recordUsage({ userId = null, clientIp = '', tool = 'compress', fileCount = 1, totalBytes = 0 }) {
       usageLogs.push({
@@ -346,6 +413,26 @@ function createMysqlDb(dbCfg) {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         INDEX idx_tx_user (user_id, created_at),
         INDEX idx_tx_status (status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    `);
+
+    await p.query(`
+      CREATE TABLE IF NOT EXISTS payment_logs (
+        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+        order_id VARCHAR(80) NULL,
+        user_id INT NULL,
+        event_type VARCHAR(50) NOT NULL,
+        source VARCHAR(40) NOT NULL DEFAULT 'system',
+        status VARCHAR(30) NULL,
+        payment_type VARCHAR(50) NULL,
+        amount_idr INT NOT NULL DEFAULT 0,
+        message VARCHAR(500) NOT NULL DEFAULT '',
+        payload_json LONGTEXT NULL,
+        client_ip VARCHAR(64) NOT NULL DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_plog_order (order_id),
+        INDEX idx_plog_event (event_type, created_at),
+        INDEX idx_plog_created (created_at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
     `);
 
@@ -546,6 +633,75 @@ function createMysqlDb(dbCfg) {
            ORDER BY t.id DESC LIMIT ?`;
       const params = userId ? [Number(userId), Number(limit)] : [Number(limit)];
       const [rows] = await getPool().query(sql, params);
+      return rows;
+    },
+    async recordPaymentLog({
+      orderId = null,
+      userId = null,
+      eventType = 'event',
+      source = 'system',
+      status = null,
+      paymentType = null,
+      amountIdr = 0,
+      message = '',
+      payload = null,
+      clientIp = '',
+    }) {
+      const payloadStr = payload
+        ? typeof payload === 'string'
+          ? payload
+          : JSON.stringify(payload)
+        : null;
+      await getPool().query(
+        `INSERT INTO payment_logs (order_id, user_id, event_type, source, status, payment_type, amount_idr, message, payload_json, client_ip)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          orderId ? String(orderId).slice(0, 80) : null,
+          userId ? Number(userId) : null,
+          String(eventType).slice(0, 50),
+          String(source).slice(0, 40),
+          status ? String(status).slice(0, 30) : null,
+          paymentType ? String(paymentType).slice(0, 50) : null,
+          Number(amountIdr || 0),
+          String(message || '').slice(0, 500),
+          payloadStr,
+          String(clientIp || '').slice(0, 64),
+        ]
+      );
+    },
+    async listPaymentLogs({ eventType = '', search = '', limit = 200 } = {}) {
+      const clauses = [];
+      const params = [];
+      const ev = String(eventType || '').trim().toLowerCase();
+      if (ev && ev !== 'all') {
+        if (ev === 'webhook') {
+          clauses.push(`l.event_type LIKE 'webhook%'`);
+        } else if (ev === 'error') {
+          clauses.push(
+            `(l.event_type IN ('webhook_invalid_sig', 'checkout_error') OR l.status IN ('failed', 'expired', 'cancelled', 'rejected', 'error'))`
+          );
+        } else {
+          clauses.push(`l.event_type = ?`);
+          params.push(ev);
+        }
+      }
+      const q = String(search || '').trim();
+      if (q) {
+        const like = `%${q}%`;
+        clauses.push(`(l.order_id LIKE ? OR u.email LIKE ? OR l.message LIKE ? OR l.event_type LIKE ?)`);
+        params.push(like, like, like, like);
+      }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      params.push(Number(limit));
+      const [rows] = await getPool().query(
+        `SELECT l.*, u.email AS user_email, u.name AS user_name
+         FROM payment_logs l
+         LEFT JOIN users u ON u.id = l.user_id
+         ${where}
+         ORDER BY l.id DESC
+         LIMIT ?`,
+        params
+      );
       return rows;
     },
     async recordUsage({ userId = null, clientIp = '', tool = 'compress', fileCount = 1, totalBytes = 0 }) {
