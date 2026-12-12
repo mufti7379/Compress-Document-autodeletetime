@@ -317,14 +317,14 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
       body: JSON.stringify({
         order_id: chkData.orderId,
         status_code: '200',
-        gross_amount: '20000.00',
+        gross_amount: '30000.00',
         transaction_status: 'settlement',
         signature_key: 'invalid-sig',
       }),
     });
     assert.strictEqual(badWhRes.status, 403, 'Invalid Midtrans signature harus ditolak');
 
-    const grossAmount = '20000.00';
+    const grossAmount = '30000.00';
     const validSig = crypto
       .createHash('sha512')
       .update(`${chkData.orderId}200${grossAmount}${cfg.midtrans.serverKey}`)
@@ -458,16 +458,16 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
     assert.strictEqual(ovRes.status, 200);
     const ov = await ovRes.json();
     assert.strictEqual(ov.totalUsers, 2);
-    assert.strictEqual(ov.totalRevenueIdr, 20000);
+    assert.strictEqual(ov.totalRevenueIdr, 30000);
 
     const patchPlanRes = await fetch(`${baseUrl}/api/admin/plans/pro_monthly`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ price_idr: 25000, daily_quota: 750 }),
+      body: JSON.stringify({ price_idr: 35000, daily_quota: 750 }),
     });
     assert.strictEqual(patchPlanRes.status, 200);
     const patchedPlan = await patchPlanRes.json();
-    assert.strictEqual(patchedPlan.plan.price_idr, 25000);
+    assert.strictEqual(patchedPlan.plan.price_idr, 35000);
     console.log('✓ [Admin Panel] Overview, Revenue & Dynamic Plan Pricing OK');
 
     // 8. R2 TTL cleanup

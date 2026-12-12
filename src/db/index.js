@@ -22,7 +22,7 @@ const DEFAULT_PLANS = [
   {
     code: 'pro_monthly',
     name: 'Pro 1 Bulan',
-    price_idr: 20000,
+    price_idr: 30000,
     duration_days: 30,
     daily_quota: 500,
     max_file_mb: 100,
@@ -40,7 +40,7 @@ const DEFAULT_PLANS = [
   {
     code: 'pro_quarterly',
     name: 'Pro 3 Bulan (Hemat 17%)',
-    price_idr: 50000,
+    price_idr: 75000,
     duration_days: 90,
     daily_quota: 1000,
     max_file_mb: 100,
@@ -50,7 +50,7 @@ const DEFAULT_PLANS = [
       'Semua fitur Pro selama 3 bulan penuh (90 hari)',
       'Hingga 1.000 proses per hari & 100 MB per file',
       'Editor Visual, E-Signature, PDF → Word, OCR ID+EN',
-      'Hemat Rp 10.000 dibanding langganan bulanan',
+      'Hemat Rp 15.000 dibanding langganan bulanan',
     ],
     is_active: 1,
   },
@@ -378,12 +378,19 @@ function createMysqlDb(dbCfg) {
       );
     }
 
-    // Migrasi otomatis harga paket Pro baru (1 bulan Rp 20.000 & 3 bulan Rp 50.000; nonaktifkan pro_yearly lama)
+    // Migrasi otomatis harga paket Pro baru (1 bulan Rp 30.000 & 3 bulan Rp 75.000; nonaktifkan pro_yearly lama)
     const monthlyPlan = DEFAULT_PLANS.find((x) => x.code === 'pro_monthly');
     if (monthlyPlan) {
       await p.query(
-        `UPDATE plans SET name = ?, price_idr = ?, features_json = ? WHERE code = 'pro_monthly' AND price_idr = 49000`,
+        `UPDATE plans SET name = ?, price_idr = ?, features_json = ? WHERE code = 'pro_monthly' AND price_idr IN (49000, 20000)`,
         [monthlyPlan.name, monthlyPlan.price_idr, JSON.stringify(monthlyPlan.features)]
+      );
+    }
+    const quarterlyPlan = DEFAULT_PLANS.find((x) => x.code === 'pro_quarterly');
+    if (quarterlyPlan) {
+      await p.query(
+        `UPDATE plans SET name = ?, price_idr = ?, features_json = ? WHERE code = 'pro_quarterly' AND price_idr = 50000`,
+        [quarterlyPlan.name, quarterlyPlan.price_idr, JSON.stringify(quarterlyPlan.features)]
       );
     }
     await p.query(`UPDATE plans SET is_active = 0 WHERE code = 'pro_yearly'`);
