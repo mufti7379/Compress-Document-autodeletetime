@@ -254,15 +254,15 @@
     for (const plan of saasState.plans) {
       const card = document.createElement('div');
       const isPopular = plan.code === 'pro_monthly';
-      const isYearly = plan.code === 'pro_yearly';
-      card.className = `plan-card ${isPopular ? 'popular' : isYearly ? 'best-value' : ''}`;
+      const isMultiMonth = plan.code === 'pro_quarterly' || plan.code === 'pro_yearly' || plan.duration_days >= 90;
+      card.className = `plan-card ${isPopular ? 'popular' : isMultiMonth ? 'best-value' : ''}`;
 
       if (isPopular) {
         const ribbon = document.createElement('span');
         ribbon.className = 'plan-ribbon';
         ribbon.textContent = 'Paling Populer';
         card.appendChild(ribbon);
-      } else if (isYearly) {
+      } else if (isMultiMonth) {
         const ribbon = document.createElement('span');
         ribbon.className = 'plan-ribbon ribbon-green';
         ribbon.textContent = 'Paling Hemat';
@@ -273,9 +273,14 @@
       title.className = 'plan-head-title';
       title.textContent = plan.name;
 
+      const months = plan.duration_days >= 30 ? Math.round(plan.duration_days / 30) : 0;
       const periodLabel =
         plan.duration_days >= 360
           ? '/ tahun'
+          : months > 1
+          ? `/ ${months} bulan`
+          : plan.duration_days === 30
+          ? '/ bulan'
           : plan.duration_days > 0
           ? `/ ${plan.duration_days} hari`
           : '/ selamanya';
@@ -287,15 +292,15 @@
       price.innerHTML = `${plan.price_idr === 0 ? 'Rp 0' : formatIdr(plan.price_idr)} <span>${periodLabel}</span>`;
       priceWrap.appendChild(price);
 
-      if (isYearly && plan.price_idr > 0) {
+      if (isMultiMonth && plan.price_idr > 0 && months > 1) {
         const perMonth = document.createElement('div');
         perMonth.className = 'plan-per-month';
-        perMonth.textContent = `Setara ${formatIdr(Math.round(plan.price_idr / 12))} / bulan`;
+        perMonth.textContent = `Setara ${formatIdr(Math.round(plan.price_idr / months))} / bulan`;
         priceWrap.appendChild(perMonth);
       } else if (isPopular) {
         const note = document.createElement('div');
         note.className = 'muted-sm';
-        note.textContent = 'Fleksibel tanpa perpanjangan paksa';
+        note.textContent = 'Fleksibel 30 hari, tanpa auto-debit';
         priceWrap.appendChild(note);
       } else {
         const note = document.createElement('div');

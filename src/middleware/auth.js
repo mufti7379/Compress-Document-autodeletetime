@@ -38,7 +38,7 @@ function createAuthMiddleware(db, cfg = config) {
 
             safeUser.effective_plan_code =
               safeUser.role === 'admin'
-                ? 'pro_yearly'
+                ? 'pro_quarterly'
                 : isExpired
                 ? 'free'
                 : safeUser.plan_code || 'free';

@@ -123,7 +123,7 @@ async function ensureSeedAdmin(db, cfg = config) {
   const existing = await db.findUserByEmail(cfg.auth.adminEmail);
   if (existing) {
     if (existing.role !== 'admin') {
-      await db.updateUserPlan(existing.id, { role: 'admin', planCode: 'pro_yearly', planExpiresAt: null });
+      await db.updateUserPlan(existing.id, { role: 'admin', planCode: 'pro_quarterly', planExpiresAt: null });
     }
     return;
   }
@@ -133,7 +133,7 @@ async function ensureSeedAdmin(db, cfg = config) {
     email: cfg.auth.adminEmail,
     passwordHash,
     role: 'admin',
-    planCode: 'pro_yearly',
+    planCode: 'pro_quarterly',
     planExpiresAt: null,
   });
 }

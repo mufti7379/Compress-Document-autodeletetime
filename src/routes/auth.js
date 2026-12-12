@@ -15,7 +15,7 @@ function createAuthRouter({ db, config }) {
     let isPro = req.isPro;
     if (userOverride) {
       const effectiveCode =
-        userOverride.role === 'admin' ? 'pro_yearly' : userOverride.plan_code || 'free';
+        userOverride.role === 'admin' ? 'pro_quarterly' : userOverride.plan_code || 'free';
       plan = (await db.getPlan(effectiveCode)) || req.plan;
       isPro = Boolean(plan.allow_pro_tools) || userOverride.role === 'admin';
     }
@@ -81,7 +81,7 @@ function createAuthRouter({ db, config }) {
         email,
         passwordHash,
         role: isInitialAdmin ? 'admin' : 'user',
-        planCode: isInitialAdmin ? 'pro_yearly' : 'free',
+        planCode: isInitialAdmin ? 'pro_quarterly' : 'free',
         planExpiresAt: null,
       });
 
@@ -136,7 +136,7 @@ function createAuthRouter({ db, config }) {
         safeUser.plan_expires_at &&
         new Date(safeUser.plan_expires_at).getTime() <= Date.now();
       safeUser.effective_plan_code =
-        safeUser.role === 'admin' ? 'pro_yearly' : isExpired ? 'free' : safeUser.plan_code;
+        safeUser.role === 'admin' ? 'pro_quarterly' : isExpired ? 'free' : safeUser.plan_code;
       safeUser.plan_expired = Boolean(isExpired);
 
       const payload = await buildSessionPayload(req, safeUser);
