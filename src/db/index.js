@@ -275,6 +275,8 @@ function createMysqlDb(dbCfg) {
         connectionLimit: 10,
         queueLimit: 0,
         charset: 'utf8mb4',
+        allowPublicKeyRetrieval: dbCfg.allowPublicKeyRetrieval !== false,
+        ssl: dbCfg.ssl ? { rejectUnauthorized: false } : undefined,
       });
     }
     return pool;

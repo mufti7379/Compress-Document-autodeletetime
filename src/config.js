@@ -114,6 +114,9 @@ const config = {
     user: dbUser,
     password: dbPassword,
     database: dbName,
+    ssl: cleanEnv(process.env.DB_SSL || 'false').toLowerCase() === 'true',
+    allowPublicKeyRetrieval:
+      cleanEnv(process.env.DB_ALLOW_PUBLIC_KEY_RETRIEVAL || 'true').toLowerCase() !== 'false',
   },
   auth: {
     jwtSecret,
