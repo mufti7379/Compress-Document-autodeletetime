@@ -247,12 +247,25 @@ function createMemoryDb() {
         .filter((t) => t.status === 'paid')
         .reduce((sum, t) => sum + Number(t.amount_idr || 0), 0);
       const todayJobs = usageLogs.filter((l) => l.created_at >= startOfDay).length;
+      const paidTransactions = transactions.filter((t) => t.status === 'paid').length;
+      const pendingTransactions = transactions.filter((t) => t.status === 'pending').length;
+      const toolCounts = new Map();
+      for (const l of usageLogs) {
+        toolCounts.set(l.tool, (toolCounts.get(l.tool) || 0) + 1);
+      }
+      const topTools = Array.from(toolCounts.entries())
+        .map(([tool, count]) => ({ tool, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6);
       return {
         totalUsers: users.length,
         activeProUsers: activePro,
         totalRevenueIdr,
+        paidTransactions,
+        pendingTransactions,
         todayJobs,
         totalJobs: usageLogs.length,
+        topTools,
       };
     },
     async close() {},
@@ -560,19 +573,28 @@ function createMysqlDb(dbCfg) {
          FROM users`
       );
       const [[tRow]] = await getPool().query(
-        `SELECT COALESCE(SUM(amount_idr), 0) AS totalRevenueIdr FROM transactions WHERE status = 'paid'`
+        `SELECT COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_idr ELSE 0 END), 0) AS totalRevenueIdr,
+                SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paidTransactions,
+                SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingTransactions
+         FROM transactions`
       );
       const [[jRow]] = await getPool().query(
         `SELECT COUNT(*) AS totalJobs,
                 SUM(CASE WHEN created_at >= CURDATE() THEN 1 ELSE 0 END) AS todayJobs
          FROM usage_logs`
       );
+      const [toolRows] = await getPool().query(
+        `SELECT tool, COUNT(*) AS count FROM usage_logs GROUP BY tool ORDER BY count DESC LIMIT 6`
+      );
       return {
         totalUsers: Number(uRow.totalUsers || 0),
         activeProUsers: Number(uRow.activeProUsers || 0),
         totalRevenueIdr: Number(tRow.totalRevenueIdr || 0),
+        paidTransactions: Number(tRow.paidTransactions || 0),
+        pendingTransactions: Number(tRow.pendingTransactions || 0),
         todayJobs: Number(jRow.todayJobs || 0),
         totalJobs: Number(jRow.totalJobs || 0),
+        topTools: toolRows.map((r) => ({ tool: r.tool, count: Number(r.count || 0) })),
       };
     },
     async close() {

@@ -11,6 +11,28 @@
   };
 
   let snapScriptLoaded = false;
+  let activePollTimer = null;
+
+  function stopAutoPoll() {
+    if (activePollTimer) {
+      clearInterval(activePollTimer);
+      activePollTimer = null;
+    }
+  }
+
+  function startAutoPollOrder(orderId) {
+    stopAutoPoll();
+    let attempts = 0;
+    const runCheck = async () => {
+      attempts += 1;
+      const status = await pollOrderStatus(orderId, true);
+      if (status === 'paid' || status === 'failed' || status === 'expired' || status === 'cancelled' || attempts >= 45) {
+        stopAutoPoll();
+      }
+    };
+    runCheck();
+    activePollTimer = setInterval(runCheck, 4000);
+  }
 
   const els = {
     quotaBadge: document.getElementById('quotaBadge'),
@@ -30,19 +52,6 @@
     pricingGrid: document.getElementById('pricingGrid'),
     billingHistoryWrap: document.getElementById('billingHistoryWrap'),
     billingHistoryList: document.getElementById('billingHistoryList'),
-
-    adminModal: document.getElementById('adminModal'),
-    adminOverviewCards: document.getElementById('adminOverviewCards'),
-    adminTabs: document.querySelectorAll('[data-admin-tab]'),
-    adminAlert: document.getElementById('adminAlert'),
-    adminUsersPane: document.getElementById('adminUsersPane'),
-    adminTransactionsPane: document.getElementById('adminTransactionsPane'),
-    adminPlansPane: document.getElementById('adminPlansPane'),
-    adminUserSearch: document.getElementById('adminUserSearch'),
-    adminSearchBtn: document.getElementById('adminSearchBtn'),
-    adminUsersTable: document.getElementById('adminUsersTable'),
-    adminTxTable: document.getElementById('adminTxTable'),
-    adminPlansList: document.getElementById('adminPlansList'),
   };
 
   function formatIdr(amount) {
@@ -378,14 +387,21 @@
       const loaded = await loadSnapScript(data.midtrans.snapJsUrl, data.midtrans.clientKey);
       if (loaded && window.snap && data.snapToken) {
         window.snap.pay(data.snapToken, {
-          onSuccess: async () => {
-            await pollOrderStatus(data.orderId);
+          onSuccess: () => {
+            els.pricingAlert.textContent = `Pembayaran diterima! Mengaktifkan paket Pro secara otomatis...`;
+            els.pricingAlert.className = 'alert info';
+            els.pricingAlert.classList.remove('hidden');
+            startAutoPollOrder(data.orderId);
           },
-          onPending: async () => {
-            els.pricingAlert.textContent = `Menunggu pembayaran Order ${data.orderId}. Paket Pro otomatis aktif begitu pembayaran diterima.`;
+          onPending: () => {
+            els.pricingAlert.textContent = `Menunggu pembayaran Order ${data.orderId}. Halaman ini otomatis mengecek setiap 4 detik dan langsung mengaktifkan Pro begitu lunas.`;
             els.pricingAlert.className = 'alert info';
             els.pricingAlert.classList.remove('hidden');
             loadMyBillingHistory();
+            startAutoPollOrder(data.orderId);
+          },
+          onClose: () => {
+            startAutoPollOrder(data.orderId);
           },
           onError: () => {
             els.pricingAlert.textContent = 'Pembayaran gagal diproses. Silakan coba lagi.';
@@ -395,10 +411,11 @@
         });
       } else if (data.redirectUrl) {
         window.open(data.redirectUrl, '_blank', 'noopener');
-        els.pricingAlert.textContent = `Halaman pembayaran Midtrans dibuka di tab baru (Order ${data.orderId}). Klik "Cek Status" setelah selesai membayar.`;
+        els.pricingAlert.textContent = `Halaman pembayaran Midtrans dibuka di tab baru (Order ${data.orderId}). Paket Pro otomatis aktif begitu pembayaran selesai.`;
         els.pricingAlert.className = 'alert info';
         els.pricingAlert.classList.remove('hidden');
         loadMyBillingHistory();
+        startAutoPollOrder(data.orderId);
       }
     } catch {
       els.pricingAlert.textContent = 'Koneksi gagal saat menghubungi server pembayaran.';
@@ -410,26 +427,28 @@
     }
   }
 
-  async function pollOrderStatus(orderId) {
+  async function pollOrderStatus(orderId, silentPending = false) {
     try {
       const res = await fetch(`/api/billing/status/${encodeURIComponent(orderId)}`);
       const data = await res.json();
       if (data.status === 'paid') {
+        stopAutoPoll();
         await refreshSession();
         renderCurrentPlanBanner();
         renderPricingGrid();
-        els.pricingAlert.textContent = 'Pembayaran berhasil dikonfirmasi! Paket Pro Anda sudah aktif.';
+        els.pricingAlert.textContent = 'Pembayaran berhasil dikonfirmasi! Paket Pro Anda sudah aktif secara otomatis.';
         els.pricingAlert.className = 'alert info';
         els.pricingAlert.classList.remove('hidden');
         loadMyBillingHistory();
-      } else {
+      } else if (!silentPending) {
         els.pricingAlert.textContent = `Status Order ${orderId}: ${data.status}.`;
         els.pricingAlert.className = 'alert info';
         els.pricingAlert.classList.remove('hidden');
         loadMyBillingHistory();
       }
+      return data.status;
     } catch {
-      // Ignore
+      return null;
     }
   }
 
@@ -480,180 +499,14 @@
     }
   }
 
-  // ==================== ADMIN PANEL ====================
-  async function openAdminPanel() {
-    openModal('adminModal');
-    els.adminAlert.classList.add('hidden');
-    await Promise.all([loadAdminOverview(), loadAdminUsers(), loadAdminTransactions(), loadAdminPlans()]);
-  }
-
-  async function loadAdminOverview() {
-    const res = await fetch('/api/admin/overview');
-    if (!res.ok) return;
-    const d = await res.json();
-    els.adminOverviewCards.innerHTML = `
-      <div class="kpi-card"><span>Total Pengguna</span><strong>${d.totalUsers}</strong></div>
-      <div class="kpi-card"><span>Pelanggan Pro Aktif</span><strong>${d.activeProUsers}</strong></div>
-      <div class="kpi-card"><span>Total Pendapatan</span><strong>${formatIdr(d.totalRevenueIdr)}</strong></div>
-      <div class="kpi-card"><span>Proses Hari Ini / Total</span><strong>${d.todayJobs} / ${d.totalJobs}</strong></div>
-    `;
-  }
-
-  async function loadAdminUsers(query = '') {
-    const res = await fetch(`/api/admin/users?q=${encodeURIComponent(query)}`);
-    if (!res.ok) return;
-    const { users } = await res.json();
-    const table = document.createElement('table');
-    table.className = 'data-table';
-    table.innerHTML = `<thead><tr><th>User</th><th>Role</th><th>Paket</th><th>Berlaku s/d</th><th>Aksi Cepat</th></tr></thead>`;
-    const tbody = document.createElement('tbody');
-
-    for (const u of users) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><strong>${u.name}</strong><br/><span class="muted-sm">${u.email}</span></td>
-        <td><span class="tag">${u.role}</span></td>
-        <td><span class="tag ${u.plan_code !== 'free' ? 'tag-saved' : ''}">${u.plan_code}</span></td>
-        <td>${u.plan_expires_at ? formatDate(u.plan_expires_at) : '-'}</td>
-      `;
-      const actionTd = document.createElement('td');
-      const btnPro30 = document.createElement('button');
-      btnPro30.type = 'button';
-      btnPro30.className = 'btn btn-primary btn-sm';
-      btnPro30.textContent = '+Pro 30h';
-      btnPro30.addEventListener('click', () => adminSetUserPlan(u.id, 'pro_monthly', 30));
-
-      const btnFree = document.createElement('button');
-      btnFree.type = 'button';
-      btnFree.className = 'btn btn-ghost btn-sm';
-      btnFree.textContent = 'Set Free';
-      btnFree.addEventListener('click', () => adminSetUserPlan(u.id, 'free', 0));
-
-      actionTd.append(btnPro30, ' ', btnFree);
-      tr.appendChild(actionTd);
-      tbody.appendChild(tr);
-    }
-
-    table.appendChild(tbody);
-    els.adminUsersTable.innerHTML = '';
-    els.adminUsersTable.appendChild(table);
-  }
-
-  async function adminSetUserPlan(userId, planCode, durationDays) {
-    const res = await fetch(`/api/admin/users/${userId}/plan`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ planCode, durationDays, recordManualTransaction: planCode !== 'free' }),
-    });
-    if (res.ok) {
-      await Promise.all([
-        loadAdminOverview(),
-        loadAdminUsers(els.adminUserSearch.value),
-        loadAdminTransactions(),
-        refreshSession(),
-      ]);
-    }
-  }
-
-  async function loadAdminTransactions() {
-    const res = await fetch('/api/admin/transactions');
-    if (!res.ok) return;
-    const { transactions } = await res.json();
-    els.adminTxTable.innerHTML = `
-      <table class="data-table">
-        <thead><tr><th>Order</th><th>User</th><th>Paket</th><th>Nominal</th><th>Metode</th><th>Status</th><th>Tanggal</th></tr></thead>
-        <tbody>
-          ${(transactions || [])
-            .map(
-              (t) => `<tr>
-                <td><code>${t.order_id}</code></td>
-                <td>${t.user_email || t.user_id}</td>
-                <td>${t.plan_code}</td>
-                <td>${formatIdr(t.amount_idr)}</td>
-                <td>${t.payment_type || 'manual/snap'}</td>
-                <td><span class="tag ${t.status === 'paid' ? 'tag-saved' : t.status === 'pending' ? 'tag-warn' : 'tag-error'}">${t.status}</span></td>
-                <td>${formatDate(t.created_at)}</td>
-              </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>`;
-  }
-
-  async function loadAdminPlans() {
-    const res = await fetch('/api/admin/plans');
-    if (!res.ok) return;
-    const { plans } = await res.json();
-    els.adminPlansList.innerHTML = '';
-
-    for (const p of plans) {
-      const box = document.createElement('div');
-      box.className = 'admin-plan-box';
-      box.innerHTML = `
-        <strong>${p.name}</strong> <span class="muted-sm">(${p.code})</span>
-        <div class="field-group mt-12">
-          <label class="field-label">Harga (IDR)</label>
-          <input type="number" class="text-input p-price" value="${p.price_idr}" />
-        </div>
-        <div class="grid-2 field-group">
-          <div>
-            <label class="field-label">Kuota/Hari</label>
-            <input type="number" class="text-input p-quota" value="${p.daily_quota}" />
-          </div>
-          <div>
-            <label class="field-label">Maks MB/File</label>
-            <input type="number" class="text-input p-mb" value="${p.max_file_mb}" />
-          </div>
-        </div>
-      `;
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn btn-primary btn-sm';
-      saveBtn.textContent = 'Simpan Perubahan';
-      saveBtn.addEventListener('click', async () => {
-        saveBtn.disabled = true;
-        const r = await fetch(`/api/admin/plans/${encodeURIComponent(p.code)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            price_idr: Number(box.querySelector('.p-price').value),
-            daily_quota: Number(box.querySelector('.p-quota').value),
-            max_file_mb: Number(box.querySelector('.p-mb').value),
-          }),
-        });
-        saveBtn.disabled = false;
-        saveBtn.textContent = r.ok ? 'Tersimpan ✓' : 'Gagal';
-        setTimeout(() => {
-          saveBtn.textContent = 'Simpan Perubahan';
-        }, 1500);
-      });
-      box.appendChild(saveBtn);
-      els.adminPlansList.appendChild(box);
-    }
-  }
-
   // Event bindings (defensive null guards)
   if (els.openPricingBtn) els.openPricingBtn.addEventListener('click', () => openPricing());
-  if (els.openAdminBtn) els.openAdminBtn.addEventListener('click', openAdminPanel);
   if (els.logoutBtn) {
     els.logoutBtn.addEventListener('click', async () => {
       await fetch('/api/auth/logout', { method: 'POST' });
       await refreshSession();
     });
   }
-
-  els.adminTabs.forEach((b) => {
-    b.addEventListener('click', () => {
-      els.adminTabs.forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      const tab = b.dataset.adminTab;
-      els.adminUsersPane.classList.toggle('hidden', tab !== 'users');
-      els.adminTransactionsPane.classList.toggle('hidden', tab !== 'transactions');
-      els.adminPlansPane.classList.toggle('hidden', tab !== 'plans');
-    });
-  });
-
-  els.adminSearchBtn.addEventListener('click', () => loadAdminUsers(els.adminUserSearch.value));
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.dataset.closeModal));

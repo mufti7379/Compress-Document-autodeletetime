@@ -1,39 +1,9 @@
 const express = require('express');
 const crypto = require('crypto');
+const { applyMidtransStatus } = require('../services/midtrans');
 
 function createBillingRouter({ db, midtrans, authMiddleware }) {
   const router = express.Router();
-
-  async function activateSubscriptionIfPaid(tx, newStatus, paymentType, rawPayload) {
-    const alreadyPaid = tx.status === 'paid';
-
-    const updatedTx = await db.updateTransaction(tx.order_id, {
-      status: newStatus,
-      payment_type: paymentType || tx.payment_type || null,
-      midtrans_payload_json: rawPayload ? JSON.stringify(rawPayload) : tx.midtrans_payload_json,
-      paid_at: newStatus === 'paid' && !tx.paid_at ? new Date() : tx.paid_at,
-    });
-
-    if (newStatus === 'paid' && !alreadyPaid) {
-      const plan = await db.getPlan(tx.plan_code);
-      const user = await db.findUserById(tx.user_id);
-      if (plan && user) {
-        const durationDays = Math.max(1, Number(plan.duration_days || 30));
-        const now = Date.now();
-        const currentExp =
-          user.plan_expires_at && new Date(user.plan_expires_at).getTime() > now
-            ? new Date(user.plan_expires_at).getTime()
-            : now;
-        const nextExp = new Date(currentExp + durationDays * 24 * 60 * 60 * 1000);
-        await db.updateUserPlan(user.id, {
-          planCode: plan.code,
-          planExpiresAt: nextExp,
-        });
-      }
-    }
-
-    return updatedTx;
-  }
 
   router.get('/plans', async (_req, res) => {
     try {
@@ -107,7 +77,7 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
       }
 
       const mapped = midtrans.mapTransactionStatus(body.transaction_status, body.fraud_status);
-      await activateSubscriptionIfPaid(tx, mapped, body.payment_type, body);
+      await applyMidtransStatus(db, tx, mapped, body.payment_type, body);
 
       return res.json({ received: true, status: mapped });
     } catch (err) {
@@ -130,7 +100,7 @@ function createBillingRouter({ db, midtrans, authMiddleware }) {
             remote.fraud_status
           );
           if (mapped !== tx.status) {
-            tx = await activateSubscriptionIfPaid(tx, mapped, remote.payment_type, remote);
+            tx = await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote);
           }
         }
       }

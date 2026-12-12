@@ -191,6 +191,11 @@ async function testLocalMode(imgBuf, pdfBuf) {
     const regPageRes = await fetch(`${baseUrl}/register`);
     assert.strictEqual(regPageRes.status, 200);
 
+    const adminPageRes = await fetch(`${baseUrl}/admin`);
+    assert.strictEqual(adminPageRes.status, 200);
+    const adminHtml = await adminPageRes.text();
+    assert.ok(adminHtml.includes('admin-shell') && adminHtml.includes('/admin.css'));
+
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.strictEqual(healthRes.status, 200);
     const health = await healthRes.json();
@@ -240,13 +245,14 @@ async function testLocalMode(imgBuf, pdfBuf) {
   }
 }
 
-async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
+async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
   const { storage, objects } = createMockR2Env();
   const db = createMemoryDb();
   const cfg = makeTestConfig();
   await authService.ensureSeedAdmin(db, cfg);
 
   const realMidtrans = createMidtransService(cfg);
+  const remoteStatuses = new Map();
   const mockMidtrans = {
     ...realMidtrans,
     async createSnapTransaction({ orderId }) {
@@ -254,6 +260,9 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
         token: `snap-token-${orderId}`,
         redirectUrl: `https://app.sandbox.midtrans.com/snap/v2/vtweb/${orderId}`,
       };
+    },
+    async fetchTransactionStatus(orderId) {
+      return remoteStatuses.get(orderId) || null;
     },
   };
 
@@ -350,6 +359,31 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
     assert.strictEqual(meAfter.user.planCode, 'pro_monthly');
     console.log('✓ [Midtrans] Checkout + SHA-512 Webhook + Auto-Upgrade Pro OK');
 
+    // 4b. Auto-sync fallback test: second user pays via QRIS/VA WITHOUT webhook -> /api/auth/me auto-activates Pro!
+    const reg2Res = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Siti User', email: 'siti@example.com', password: 'password123' }),
+    });
+    assert.strictEqual(reg2Res.status, 201);
+    const sitiCookie = extractCookie(reg2Res);
+    const chk2Res = await fetch(`${baseUrl}/api/billing/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sitiCookie },
+      body: JSON.stringify({ planCode: 'pro_quarterly' }),
+    });
+    const chk2Data = await chk2Res.json();
+    remoteStatuses.set(chk2Data.orderId, {
+      order_id: chk2Data.orderId,
+      transaction_status: 'settlement',
+      payment_type: 'qris',
+    });
+    const sitiMeRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: sitiCookie } });
+    const sitiMe = await sitiMeRes.json();
+    assert.strictEqual(sitiMe.isPro, true, 'Auto-sync /api/auth/me harus aktifkan Pro walau webhook belum masuk');
+    assert.strictEqual(sitiMe.user.planCode, 'pro_quarterly');
+    console.log('✓ [Midtrans] Auto-Sync fallback tanpa webhook (QRIS/VA) OK');
+
     // 5. Pro User executes Visual Page Editor + E-Signature + Merge + Organize + Watermark on R2!
     const fThumb = new FormData();
     fThumb.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
@@ -407,7 +441,7 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
     const dlSigned = await fetch(`${baseUrl}${signData.files[0].downloadUrl}`, { redirect: 'manual' });
     assert.strictEqual(dlSigned.status, 302);
     assert.ok((dlSigned.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
-    console.log('✓ [Nitro PDF Pro] Thumbnails, Visual Editor, E-Signature & R2 Presigned Download OK');
+    console.log('✓ [Kompress Pro] Thumbnails, Visual Editor, E-Signature & R2 Presigned Download OK');
 
     // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();
@@ -457,8 +491,8 @@ async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
     const ovRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: adminCookie } });
     assert.strictEqual(ovRes.status, 200);
     const ov = await ovRes.json();
-    assert.strictEqual(ov.totalUsers, 2);
-    assert.strictEqual(ov.totalRevenueIdr, 30000);
+    assert.strictEqual(ov.totalUsers, 3);
+    assert.strictEqual(ov.totalRevenueIdr, 105000);
 
     const patchPlanRes = await fetch(`${baseUrl}/api/admin/plans/pro_monthly`, {
       method: 'PATCH',
@@ -491,9 +525,9 @@ async function run() {
   const pdfBuf = await generateTestPdf();
 
   await testLocalMode(imgBuf, pdfBuf);
-  await testSaasR2AndNitroPro(imgBuf, pdfBuf);
+  await testSaasR2AndKompressPro(imgBuf, pdfBuf);
 
-  console.log('\nSEMUA PENGUJIAN SAAS, MIDTRANS, R2 & NITRO PDF PRO BERHASIL!');
+  console.log('\nSEMUA PENGUJIAN SAAS, MIDTRANS, R2 & KOMPRESS PRO BERHASIL!');
 }
 
 run().catch((err) => {

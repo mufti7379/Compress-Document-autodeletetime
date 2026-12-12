@@ -1,6 +1,6 @@
 FROM node:22-bookworm-slim
 
-# Install seluruh engine Nitro PDF Pro & Office Suite:
+# Install seluruh engine Kompress Pro PDF & Office Suite:
 # - ghostscript       : kompresi PDF maksimal + fallback render halaman
 # - poppler-utils     : pdftoppm (PDF -> JPG/PNG & thumbnail visual editor)
 # - qpdf              : enkripsi AES-256 (Protect) & dekripsi (Unlock) PDF

@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Dashboard — Kompress Studio Pro</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/admin.css?v=20261212-6" />
+</head>
+<body>
+  <!-- Access Denied / Loading Gate -->
+  <div id="gateScreen" class="gate-screen">
+    <div class="gate-card">
+      <div id="gateSpinner" class="spinner"></div>
+      <h2 id="gateTitle">Memeriksa Akses Administrator...</h2>
+      <p id="gateDesc" class="muted">Mohon tunggu sebentar.</p>
+      <div id="gateActions" class="gate-actions hidden">
+        <a href="/" class="btn btn-primary">Kembali ke Aplikasi</a>
+        <a href="/login?next=/admin" class="btn btn-secondary">Masuk Akun Lain</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Page Admin Dashboard Shell -->
+  <div id="adminShell" class="admin-shell hidden">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Left Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <a href="/" class="sidebar-brand">
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M12 18v-6" />
+              <path d="m9 15 3 3 3-3" />
+            </svg>
+          </span>
+          <div>
+            <strong>Kompress Studio</strong>
+            <small>Admin Console</small>
+          </div>
+        </a>
+        <button id="closeSidebarBtn" type="button" class="icon-btn mobile-only" aria-label="Tutup menu">✕</button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Menu Admin">
+        <button type="button" class="nav-item active" data-section="overview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+          <span>Ringkasan</span>
+        </button>
+        <button type="button" class="nav-item" data-section="users">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Pengguna</span>
+          <span id="navUserCount" class="nav-badge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-section="transactions">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          <span>Transaksi</span>
+          <span id="navPendingCount" class="nav-badge warn hidden">0</span>
+        </button>
+        <button type="button" class="nav-item" data-section="plans">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+          <span>Paket &amp; Harga</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-profile">
+          <span id="adminAvatar" class="avatar">A</span>
+          <div class="profile-meta">
+            <strong id="adminName">Administrator</strong>
+            <small id="adminEmail">admin</small>
+          </div>
+        </div>
+        <div class="sidebar-links">
+          <a href="/" class="btn btn-secondary btn-sm btn-block">← Kembali ke Aplikasi</a>
+          <button id="adminLogoutBtn" type="button" class="btn btn-ghost btn-sm btn-block danger-text">Keluar</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Dashboard Content Area -->
+    <div class="main-area">
+      <header class="dash-topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" type="button" class="icon-btn mobile-only" aria-label="Buka menu">☰</button>
+          <div>
+            <h1 id="pageTitle">Ringkasan Operasional</h1>
+            <p id="pageSubtitle" class="muted">Pantau pengguna, pendapatan langganan Midtrans, dan kesehatan sistem.</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <div id="systemHealthPills" class="health-pills"></div>
+          <button id="refreshAllBtn" type="button" class="btn btn-secondary btn-sm">↻ Muat Ulang</button>
+        </div>
+      </header>
+
+      <main class="dash-content">
+        <!-- ==================== SECTION 1: OVERVIEW ==================== -->
+        <section id="sec-overview" class="dash-section">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-blue">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/></svg>
+              </div>
+              <div>
+                <span class="kpi-label">Total Pengguna</span>
+                <strong id="kpiUsers" class="kpi-value">0</strong>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-green">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              </div>
+              <div>
+                <span class="kpi-label">Pelanggan Pro Aktif</span>
+                <strong id="kpiPro" class="kpi-value">0</strong>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-emerald">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              </div>
+              <div>
+                <span class="kpi-label">Total Pendapatan</span>
+                <strong id="kpiRevenue" class="kpi-value">Rp 0</strong>
+                <small id="kpiTxMeta" class="muted">0 transaksi lunas</small>
+              </div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-icon kpi-purple">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              </div>
+              <div>
+                <span class="kpi-label">Proses Hari Ini / Total</span>
+                <strong id="kpiJobs" class="kpi-value">0 / 0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="overview-grid">
+            <div class="card">
+              <div class="card-head">
+                <h3>Transaksi Terbaru</h3>
+                <button type="button" class="link-btn" data-jump="transactions">Lihat semua →</button>
+              </div>
+              <div id="recentTxWrap" class="table-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h3>Alat Paling Sering Dipakai</h3>
+              </div>
+              <div id="topToolsWrap" class="tools-bars"></div>
+
+              <hr class="divider" />
+              <div class="card-head">
+                <h3>Status Mesin &amp; Infrastruktur</h3>
+              </div>
+              <div id="infraStatusList" class="infra-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 2: USERS ==================== -->
+        <section id="sec-users" class="dash-section hidden">
+          <div class="card">
+            <div class="toolbar">
+              <div class="search-box">
+                <input id="userSearchInput" type="text" class="text-input" placeholder="Cari nama atau email pengguna..." />
+                <button id="userSearchBtn" type="button" class="btn btn-primary btn-sm">Cari</button>
+              </div>
+              <div class="filter-pills">
+                <button type="button" class="filter-pill active" data-user-filter="all">Semua</button>
+                <button type="button" class="filter-pill" data-user-filter="pro">Pro</button>
+                <button type="button" class="filter-pill" data-user-filter="free">Gratis</button>
+                <button type="button" class="filter-pill" data-user-filter="admin">Admin</button>
+              </div>
+            </div>
+            <div id="usersTableWrap" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 3: TRANSACTIONS ==================== -->
+        <section id="sec-transactions" class="dash-section hidden">
+          <div class="card">
+            <div class="toolbar">
+              <div class="filter-pills">
+                <button type="button" class="filter-pill active" data-tx-filter="all">Semua</button>
+                <button type="button" class="filter-pill" data-tx-filter="paid">Paid</button>
+                <button type="button" class="filter-pill" data-tx-filter="pending">Pending</button>
+                <button type="button" class="filter-pill" data-tx-filter="failed">Failed / Expired</button>
+              </div>
+            </div>
+            <div id="txTableWrap" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- ==================== SECTION 4: PLANS & PRICING ==================== -->
+        <section id="sec-plans" class="dash-section hidden">
+          <div id="plansGrid" class="plans-admin-grid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/admin.js?v=20261212-6"></script>
+</body>
+</html>

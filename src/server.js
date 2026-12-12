@@ -122,10 +122,15 @@ function createApp(options = {}) {
     res.redirect(302, '/favicon.svg');
   });
 
-  // Dedicated Auth Pages (/login & /register)
+  // Dedicated Auth & Admin Dashboard Pages
   app.get(['/login', '/register'], (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
+  });
+
+  app.get('/admin', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.sendFile(path.join(__dirname, '..', 'public', 'admin.html'));
   });
 
   app.get('/api/health', async (_req, res) => {
@@ -160,11 +165,11 @@ function createApp(options = {}) {
   });
 
   // SaaS Auth, Billing (Midtrans) & Admin Routes
-  app.use('/api/auth', createAuthRouter({ db, config: cfg }));
+  app.use('/api/auth', createAuthRouter({ db, config: cfg, midtrans }));
   app.use('/api/billing', createBillingRouter({ db, midtrans, authMiddleware }));
   app.use('/api/admin', createAdminRouter({ db, authMiddleware }));
 
-  // Nitro PDF Suite Routes
+  // Kompress Pro PDF Suite Routes
   app.use(
     '/api/pdf',
     createPdfToolsRouter({ storage, upload, config: cfg, db, authMiddleware })

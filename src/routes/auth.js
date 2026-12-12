@@ -1,7 +1,8 @@
 const express = require('express');
 const authService = require('../services/auth');
+const { syncPendingTransactionsForUser } = require('../services/midtrans');
 
-function createAuthRouter({ db, config }) {
+function createAuthRouter({ db, config, midtrans }) {
   const router = express.Router();
 
   async function buildSessionPayload(req, userOverride = null) {
@@ -46,7 +47,21 @@ function createAuthRouter({ db, config }) {
 
   router.get('/me', async (req, res) => {
     try {
-      const payload = await buildSessionPayload(req);
+      let refreshedUser = null;
+      if (req.user && midtrans) {
+        const activated = await syncPendingTransactionsForUser(db, midtrans, req.user.id).catch(
+          () => false
+        );
+        if (activated) {
+          const fresh = await db.findUserById(req.user.id);
+          if (fresh) {
+            const { password_hash, ...safe } = fresh;
+            safe.effective_plan_code = safe.role === 'admin' ? 'pro_quarterly' : safe.plan_code;
+            refreshedUser = safe;
+          }
+        }
+      }
+      const payload = await buildSessionPayload(req, refreshedUser);
       return res.json(payload);
     } catch (err) {
       return res.status(500).json({ error: err.message });

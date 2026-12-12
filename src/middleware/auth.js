@@ -116,7 +116,7 @@ function createAuthMiddleware(db, cfg = config) {
           upgradeRequired: true,
           tool,
           error: req.user
-            ? `Fitur ini khusus pelanggan Pro. Upgrade paket Anda untuk mengakses semua alat Nitro PDF Pro.`
+            ? `Fitur ini khusus pelanggan Pro. Upgrade paket Anda untuk mengakses semua alat Kompress Pro.`
             : `Fitur ini khusus pelanggan Pro. Silakan masuk dan berlangganan paket Pro.`,
         });
       }

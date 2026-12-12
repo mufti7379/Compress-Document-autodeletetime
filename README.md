@@ -9,7 +9,7 @@ Aplikasi web modern untuk mengompresi **gambar (JPG, PNG, WebP, AVIF)** dan **do
 - **Kompresi PDF (`Ghostscript`)** — Kompresi PDF mendalam berbasis Ghostscript (`/screen`, `/ebook`, `/printer` + downsampling DPI & kualitas JPEG).
 - **Target Ukuran Maksimal** — Atur target seperti `< 500 KB` atau `< 1 MB`; sistem otomatis mencari kualitas & skala terbaik agar hasil berada di bawah target.
 
-### PDF Studio Lengkap (Ala Nitro PDF Pro)
+### PDF Studio Lengkap (Kompress Pro)
 - **Gabung PDF (Merge)** — Gabungkan banyak dokumen PDF dengan pengatur urutan ↑ / ↓.
 - **Kelola Halaman PDF** — Ekstrak rentang halaman (`1-3, 5`), pisah tiap halaman menjadi arsip ZIP, hapus halaman tertentu, dan putar halaman (90°/180°/270°).
 - **Editor Visual Halaman PDF `[PRO]`** — Preview thumbnail tiap halaman, drag & drop urutan, putar 90°, dan hapus halaman langsung.
@@ -22,7 +22,7 @@ Aplikasi web modern untuk mengompresi **gambar (JPG, PNG, WebP, AVIF)** dan **do
 - **Office → PDF `[PRO]`** — Konversi batch Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), ODT, RTF, dan CSV ke PDF via LibreOffice headless.
 
 ### Sistem Langganan SaaS (MySQL 8.4 + Midtrans + Admin Panel)
-- **Akun User & Pembatasan Kuota**: Tamu/Gratis memiliki kuota harian & batas ukuran file tertentu, sedangkan pelanggan **Pro** mendapat kuota tinggi & membuka seluruh fitur Nitro PDF Pro.
+- **Akun User & Pembatasan Kuota**: Tamu/Gratis memiliki kuota harian & batas ukuran file tertentu, sedangkan pelanggan **Pro** mendapat kuota tinggi & membuka seluruh fitur Kompress Pro.
 - **Midtrans Snap & Webhook SHA-512**: Pembayaran otomatis via QRIS, Virtual Account Bank, E-Wallet (GoPay/OVO/Dana), & Kartu Kredit.
 - **Admin Dashboard**: Kelola user, aktifkan/perpanjang paket Pro manual, pantau pendapatan & transaksi Midtrans, serta ubah harga/kuota paket secara langsung.
 

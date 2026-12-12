@@ -62,7 +62,7 @@
     if (isReg) {
       els.asideTitle.textContent = 'Mulai Gratis di Kompress Studio';
       els.asideText.textContent =
-        'Buat akun untuk mendapatkan kuota harian lebih besar, riwayat transaksi, dan akses instan ke fitur Nitro PDF Pro.';
+        'Buat akun untuk mendapatkan kuota harian lebih besar, riwayat transaksi, dan akses instan ke fitur Kompress Pro.';
       els.formTitle.textContent = 'Daftar Akun Baru';
       els.formSub.textContent = 'Lengkapi data singkat di bawah ini untuk membuat akun Anda.';
       els.modeHintText.textContent = 'Sudah punya akun?';

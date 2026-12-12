@@ -86,14 +86,23 @@ function createMidtransService(cfg = config) {
 
   async function fetchTransactionStatus(orderId) {
     if (!cfg.midtrans.configured) return null;
-    const res = await fetch(`${cfg.midtrans.apiBaseUrl}/v2/${encodeURIComponent(orderId)}/status`, {
-      headers: {
-        Accept: 'application/json',
-        Authorization: authHeader(),
-      },
-    });
-    if (!res.ok) return null;
-    return res.json().catch(() => null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(`${cfg.midtrans.apiBaseUrl}/v2/${encodeURIComponent(orderId)}/status`, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: authHeader(),
+        },
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      return res.json().catch(() => null);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
@@ -111,4 +120,73 @@ function createMidtransService(cfg = config) {
   };
 }
 
-module.exports = { createMidtransService };
+const activatingOrders = new Set();
+
+async function applyMidtransStatus(db, tx, newStatus, paymentType, rawPayload) {
+  if (!tx) return null;
+  if (activatingOrders.has(tx.order_id)) {
+    return db.findTransactionByOrderId(tx.order_id);
+  }
+  activatingOrders.add(tx.order_id);
+  try {
+    const freshTx = (await db.findTransactionByOrderId(tx.order_id)) || tx;
+    const alreadyPaid = freshTx.status === 'paid';
+
+    const updatedTx = await db.updateTransaction(freshTx.order_id, {
+      status: alreadyPaid ? 'paid' : newStatus,
+      payment_type: paymentType || freshTx.payment_type || null,
+      midtrans_payload_json: rawPayload ? JSON.stringify(rawPayload) : freshTx.midtrans_payload_json,
+      paid_at: newStatus === 'paid' && !freshTx.paid_at ? new Date() : freshTx.paid_at,
+    });
+
+    if (newStatus === 'paid' && !alreadyPaid) {
+      const plan = await db.getPlan(freshTx.plan_code);
+      const user = await db.findUserById(freshTx.user_id);
+      if (plan && user) {
+        const durationDays = Math.max(1, Number(plan.duration_days || 30));
+        const now = Date.now();
+        const currentExp =
+          user.plan_expires_at && new Date(user.plan_expires_at).getTime() > now
+            ? new Date(user.plan_expires_at).getTime()
+            : now;
+        const nextExp = new Date(currentExp + durationDays * 24 * 60 * 60 * 1000);
+        await db.updateUserPlan(user.id, {
+          planCode: plan.code,
+          planExpiresAt: nextExp,
+        });
+      }
+    }
+
+    return updatedTx;
+  } finally {
+    activatingOrders.delete(tx.order_id);
+  }
+}
+
+async function syncPendingTransactionsForUser(db, midtrans, userId) {
+  if (!midtrans || !midtrans.isConfigured() || !userId) return false;
+  const txs = await db.listTransactions({ userId, limit: 10 });
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const recentPending = txs
+    .filter((t) => t.status === 'pending' && new Date(t.created_at).getTime() >= cutoff)
+    .slice(0, 3);
+
+  let activatedAny = false;
+  for (const tx of recentPending) {
+    const remote = await midtrans.fetchTransactionStatus(tx.order_id);
+    if (remote && remote.transaction_status) {
+      const mapped = midtrans.mapTransactionStatus(remote.transaction_status, remote.fraud_status);
+      if (mapped !== tx.status) {
+        await applyMidtransStatus(db, tx, mapped, remote.payment_type, remote);
+        if (mapped === 'paid') activatedAny = true;
+      }
+    }
+  }
+  return activatedAny;
+}
+
+module.exports = {
+  createMidtransService,
+  applyMidtransStatus,
+  syncPendingTransactionsForUser,
+};
