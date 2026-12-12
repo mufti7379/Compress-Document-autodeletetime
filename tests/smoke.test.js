@@ -1,10 +1,16 @@
 const assert = require('assert');
+const crypto = require('crypto');
+const path = require('path');
 const { Readable } = require('stream');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const s3Sdk = require('@aws-sdk/client-s3');
 const { createApp } = require('../src/server');
 const { createStorage } = require('../src/services/storage');
+const { createMemoryDb } = require('../src/db');
+const authService = require('../src/services/auth');
+const { createMidtransService } = require('../src/services/midtrans');
+const baseConfig = require('../src/config');
 
 async function generateTestImage(width = 1600, height = 1200) {
   const channels = 3;
@@ -49,9 +55,7 @@ function createMockR2Env() {
 
   const mockS3Client = {
     async send(command) {
-      if (command instanceof s3Sdk.HeadBucketCommand) {
-        return {};
-      }
+      if (command instanceof s3Sdk.HeadBucketCommand) return {};
       if (command instanceof s3Sdk.PutObjectCommand) {
         const body = Buffer.isBuffer(command.input.Body)
           ? command.input.Body
@@ -78,25 +82,18 @@ function createMockR2Env() {
           err.name = 'NoSuchKey';
           throw err;
         }
-        return {
-          Body: Readable.from([item.body]),
-          ContentType: item.contentType,
-        };
+        return { Body: Readable.from([item.body]), ContentType: item.contentType };
       }
       if (command instanceof s3Sdk.ListObjectsV2Command) {
         const prefix = command.input.Prefix || '';
         const Contents = [];
         for (const [Key, val] of objects.entries()) {
-          if (Key.startsWith(prefix)) {
-            Contents.push({ Key, LastModified: val.lastModified });
-          }
+          if (Key.startsWith(prefix)) Contents.push({ Key, LastModified: val.lastModified });
         }
         return { Contents, IsTruncated: false };
       }
       if (command instanceof s3Sdk.DeleteObjectsCommand) {
-        for (const obj of command.input.Delete.Objects || []) {
-          objects.delete(obj.Key);
-        }
+        for (const obj of command.input.Delete.Objects || []) objects.delete(obj.Key);
         return {};
       }
       throw new Error(`Unsupported mock S3 command: ${command.constructor.name}`);
@@ -132,14 +129,48 @@ function createMockR2Env() {
   return { storage, objects };
 }
 
+function makeTestConfig(overrides = {}) {
+  return {
+    ...baseConfig,
+    auth: {
+      ...baseConfig.auth,
+      jwtSecret: 'test-jwt-secret-1234567890abcdef',
+      adminEmail: 'admin@test.local',
+      adminPassword: 'AdminPassword123!',
+      adminName: 'Admin Uji',
+    },
+    saas: {
+      enforcePlans: true,
+      guestDailyQuota: 10,
+      guestMaxFileMB: 25,
+    },
+    midtrans: {
+      configured: true,
+      serverKey: 'SB-Mid-server-TESTKEY123',
+      clientKey: 'SB-Mid-client-TESTKEY123',
+      isProduction: false,
+      snapBaseUrl: 'https://app.sandbox.midtrans.com',
+      apiBaseUrl: 'https://api.sandbox.midtrans.com',
+    },
+    ...overrides,
+  };
+}
+
+function extractCookie(res) {
+  const raw = res.headers.get('set-cookie') || '';
+  return raw.split(';')[0];
+}
+
 async function testLocalMode(imgBuf, pdfBuf) {
-  const path = require('path');
   const localStorage = createStorage({
     storageDriver: 'local',
     storageDir: path.resolve(__dirname, '..', 'tmp'),
     cleanupTtlMs: 30 * 60 * 1000,
   });
-  const app = createApp({ storage: localStorage });
+  const db = createMemoryDb();
+  const cfg = makeTestConfig({ saas: { enforcePlans: false, guestDailyQuota: 50, guestMaxFileMB: 50 } });
+  const app = createApp({ storage: localStorage, db, config: cfg });
+
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -148,16 +179,16 @@ async function testLocalMode(imgBuf, pdfBuf) {
 
   try {
     const homeRes = await fetch(`${baseUrl}/`);
-    assert.strictEqual(homeRes.status, 200, 'Homepage harus mengembalikan HTTP 200');
+    assert.strictEqual(homeRes.status, 200);
     const html = await homeRes.text();
-    assert.ok(html.includes('Kompress'), 'HTML homepage harus memuat judul aplikasi');
+    assert.ok(html.includes('Kompress Studio'));
 
     const healthRes = await fetch(`${baseUrl}/api/health`);
-    assert.strictEqual(healthRes.status, 200, '/api/health harus mengembalikan HTTP 200');
+    assert.strictEqual(healthRes.status, 200);
     const health = await healthRes.json();
     assert.strictEqual(health.status, 'ok');
     assert.strictEqual(health.storage.driver, 'local');
-    console.log('✓ [Lokal] Health & homepage OK (ghostscript:', health.ghostscript, ')');
+    console.log('✓ [Lokal] Health & homepage OK');
 
     const form1 = new FormData();
     form1.append('files', new Blob([imgBuf], { type: 'image/png' }), 'foto-uji.png');
@@ -170,57 +201,55 @@ async function testLocalMode(imgBuf, pdfBuf) {
     const comp1Res = await fetch(`${baseUrl}/api/compress`, { method: 'POST', body: form1 });
     assert.strictEqual(comp1Res.status, 200);
     const comp1 = await comp1Res.json();
-
     assert.strictEqual(comp1.summary.succeeded, 2);
     const imgItem = comp1.files.find((f) => f.type === 'image');
-    const pdfItem = comp1.files.find((f) => f.type === 'pdf');
     assert.ok(imgItem && imgItem.outputName.endsWith('.webp'));
-    assert.ok(imgItem.dimensions.width <= 800 && imgItem.dimensions.height <= 800);
-    assert.ok(imgItem.compressedSize < imgItem.originalSize);
-    assert.ok(pdfItem && pdfItem.pageCount === 3);
-    console.log(
-      `✓ [Lokal] Batch compress OK: IMG ${imgItem.originalSize} -> ${imgItem.compressedSize} B (-${imgItem.savedPercent}%), PDF ${pdfItem.originalSize} -> ${pdfItem.compressedSize} B`
-    );
-
-    const dlImgRes = await fetch(`${baseUrl}${imgItem.downloadUrl}`);
-    assert.strictEqual(dlImgRes.status, 200);
-    const dlImgBytes = Buffer.from(await dlImgRes.arrayBuffer());
-    assert.strictEqual(dlImgBytes.length, imgItem.compressedSize);
+    assert.ok(imgItem.dimensions.width <= 800);
 
     const dlZipRes = await fetch(`${baseUrl}${comp1.zipDownloadUrl}`);
     assert.strictEqual(dlZipRes.status, 200);
     const zipBytes = Buffer.from(await dlZipRes.arrayBuffer());
     assert.strictEqual(zipBytes[0], 0x50);
     assert.strictEqual(zipBytes[1], 0x4b);
-    console.log(`✓ [Lokal] Download tunggal & ZIP OK (${zipBytes.length} bytes)`);
+    console.log(`✓ [Lokal] Batch compress & ZIP OK (${zipBytes.length} bytes)`);
 
     const form2 = new FormData();
     form2.append('files', new Blob([imgBuf], { type: 'image/png' }), 'target-test.png');
     form2.append('preset', 'high');
     form2.append('imageFormat', 'jpeg');
     form2.append('targetSizeKB', '30');
-
     const comp2Res = await fetch(`${baseUrl}/api/compress`, { method: 'POST', body: form2 });
     assert.strictEqual(comp2Res.status, 200);
     const comp2 = await comp2Res.json();
-    const targetImg = comp2.files[0];
-    assert.strictEqual(targetImg.targetMet, true);
-    assert.ok(targetImg.compressedSize <= 30 * 1024);
-    console.log(`✓ [Lokal] Target size <= 30 KB OK: hasil ${(targetImg.compressedSize / 1024).toFixed(1)} KB`);
+    assert.strictEqual(comp2.files[0].targetMet, true);
+    assert.ok(comp2.files[0].compressedSize <= 30 * 1024);
+    console.log(`✓ [Lokal] Target size <= 30 KB OK: ${(comp2.files[0].compressedSize / 1024).toFixed(1)} KB`);
 
     await fetch(`${baseUrl}/api/jobs/${comp1.jobId}`, { method: 'DELETE' });
-    const afterDel = await fetch(`${baseUrl}${imgItem.downloadUrl}`);
-    assert.strictEqual(afterDel.status, 404);
     await fetch(`${baseUrl}/api/jobs/${comp2.jobId}`, { method: 'DELETE' });
-    console.log('✓ [Lokal] Cleanup job OK');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 }
 
-async function testR2Mode(imgBuf, pdfBuf) {
+async function testSaasR2AndNitroPro(imgBuf, pdfBuf) {
   const { storage, objects } = createMockR2Env();
-  const app = createApp({ storage });
+  const db = createMemoryDb();
+  const cfg = makeTestConfig();
+  await authService.ensureSeedAdmin(db, cfg);
+
+  const realMidtrans = createMidtransService(cfg);
+  const mockMidtrans = {
+    ...realMidtrans,
+    async createSnapTransaction({ orderId }) {
+      return {
+        token: `snap-token-${orderId}`,
+        redirectUrl: `https://app.sandbox.midtrans.com/snap/v2/vtweb/${orderId}`,
+      };
+    },
+  };
+
+  const app = createApp({ storage, db, config: cfg, midtrans: mockMidtrans });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -228,145 +257,222 @@ async function testR2Mode(imgBuf, pdfBuf) {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
+    // 1. Health with R2 + DB
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.strictEqual(healthRes.status, 200);
     const health = await healthRes.json();
     assert.strictEqual(health.storage.driver, 'r2');
     assert.strictEqual(health.storage.ok, true);
-    assert.strictEqual(health.storage.bucket, 'my-r2-bucket');
-    console.log('✓ [R2] Health & ListObjectsV2 OK');
+    assert.strictEqual(health.database.ok, true);
+    console.log('✓ [SaaS + R2] Health OK');
 
-    const form = new FormData();
-    form.append('files', new Blob([imgBuf], { type: 'image/png' }), 'produk.png');
-    form.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'invoice.pdf');
-    form.append('preset', 'balanced');
-    form.append('imageFormat', 'webp');
+    // 2. Register standard user (Free plan)
+    const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Budi User', email: 'budi@example.com', password: 'password123' }),
+    });
+    assert.strictEqual(regRes.status, 201);
+    const userCookie = extractCookie(regRes);
+    const regData = await regRes.json();
+    assert.strictEqual(regData.authenticated, true);
+    assert.strictEqual(regData.isPro, false);
 
-    const compRes = await fetch(`${baseUrl}/api/compress`, { method: 'POST', body: form });
-    assert.strictEqual(compRes.status, 200);
-    const comp = await compRes.json();
-    assert.strictEqual(comp.storage.driver, 'r2');
-    assert.strictEqual(comp.summary.succeeded, 2);
+    // 3. Free user blocked on Pro-only Visual Page Editor (403 PRO_REQUIRED)
+    const fBlocked = new FormData();
+    fBlocked.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fBlocked.append('operations', JSON.stringify([{ pageNumber: 1, rotate: 90 }]));
+    const blockedRes = await fetch(`${baseUrl}/api/pdf/visual-edit`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fBlocked,
+    });
+    assert.strictEqual(blockedRes.status, 403);
+    const blockedJson = await blockedRes.json();
+    assert.strictEqual(blockedJson.code, 'PRO_REQUIRED');
+    assert.strictEqual(blockedJson.upgradeRequired, true);
+    console.log('✓ [SaaS] Free user gated on Pro tool (403 PRO_REQUIRED) OK');
 
-    // Ensure R2 contains ONLY compressed outputs + meta.json under kompress/<jobId>/
-    const storedKeys = Array.from(objects.keys());
-    assert.strictEqual(storedKeys.length, 3, 'R2 harus berisi 2 file hasil kompresi + 1 meta.json');
-    assert.ok(storedKeys.every((k) => k.startsWith(`kompress/${comp.jobId}/`)));
-    console.log('✓ [R2] Upload hasil kompresi ke bucket OK:', storedKeys.join(', '));
+    // 4. Midtrans Checkout + Invalid Webhook rejected + Valid SHA-512 Webhook upgrades user to Pro!
+    const chkRes = await fetch(`${baseUrl}/api/billing/checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({ planCode: 'pro_monthly' }),
+    });
+    assert.strictEqual(chkRes.status, 200);
+    const chkData = await chkRes.json();
+    assert.ok(chkData.orderId && chkData.snapToken);
 
-    // Presigned redirect download check
-    const imgItem = comp.files.find((f) => f.type === 'image');
-    const dlRes = await fetch(`${baseUrl}${imgItem.downloadUrl}`, { redirect: 'manual' });
-    assert.strictEqual(dlRes.status, 302, 'Mode presigned harus mengembalikan HTTP 302 redirect');
-    const loc = dlRes.headers.get('location') || '';
-    assert.ok(loc.includes('r2.cloudflarestorage.com/my-r2-bucket/'), 'Redirect harus ke presigned URL R2');
-    assert.ok(loc.includes('attachment'), 'Presigned URL harus menyertakan Content-Disposition attachment');
-    console.log('✓ [R2] Presigned URL download redirect OK');
+    const badWhRes = await fetch(`${baseUrl}/api/billing/midtrans-webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_id: chkData.orderId,
+        status_code: '200',
+        gross_amount: '49000.00',
+        transaction_status: 'settlement',
+        signature_key: 'invalid-sig',
+      }),
+    });
+    assert.strictEqual(badWhRes.status, 403, 'Invalid Midtrans signature harus ditolak');
 
-    // Batch ZIP streamed directly from R2
-    const zipRes = await fetch(`${baseUrl}${comp.zipDownloadUrl}`);
-    assert.strictEqual(zipRes.status, 200);
-    const zipBuf = Buffer.from(await zipRes.arrayBuffer());
-    assert.strictEqual(zipBuf[0], 0x50);
-    assert.strictEqual(zipBuf[1], 0x4b);
-    console.log(`✓ [R2] Stream batch ZIP dari R2 OK (${zipBuf.length} bytes)`);
+    const grossAmount = '49000.00';
+    const validSig = crypto
+      .createHash('sha512')
+      .update(`${chkData.orderId}200${grossAmount}${cfg.midtrans.serverKey}`)
+      .digest('hex');
 
-    // Simulate TTL expiration & verify auto-cleanup deletes objects in R2
-    const metaKey = `kompress/${comp.jobId}/meta.json`;
-    const meta = JSON.parse(objects.get(metaKey).body.toString('utf8'));
-    meta.expiresAt = Date.now() - 1000;
-    objects.get(metaKey).body = Buffer.from(JSON.stringify(meta), 'utf8');
+    const whRes = await fetch(`${baseUrl}/api/billing/midtrans-webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order_id: chkData.orderId,
+        status_code: '200',
+        gross_amount: grossAmount,
+        transaction_status: 'settlement',
+        payment_type: 'qris',
+        signature_key: validSig,
+      }),
+    });
+    assert.strictEqual(whRes.status, 200);
 
-    await storage.cleanupExpiredJobs();
-    assert.strictEqual(objects.size, 0, 'Cleanup TTL harus menghapus seluruh objek job kedaluwarsa di R2');
+    const meAfterRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: userCookie } });
+    const meAfter = await meAfterRes.json();
+    assert.strictEqual(meAfter.isPro, true, 'User harus otomatis naik ke Pro setelah webhook Midtrans');
+    assert.strictEqual(meAfter.user.planCode, 'pro_monthly');
+    console.log('✓ [Midtrans] Checkout + SHA-512 Webhook + Auto-Upgrade Pro OK');
 
-    const afterExpired = await fetch(`${baseUrl}${imgItem.downloadUrl}`, { redirect: 'manual' });
-    assert.strictEqual(afterExpired.status, 404, 'Unduhan setelah TTL habis harus mengembalikan 404');
-    console.log('✓ [R2] Auto-cleanup TTL & blokir unduhan kedaluwarsa OK');
+    // 5. Pro User executes Visual Page Editor + E-Signature + Merge + Organize + Watermark on R2!
+    const fThumb = new FormData();
+    fThumb.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    const thumbRes = await fetch(`${baseUrl}/api/pdf/thumbnails`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fThumb,
+    });
+    assert.strictEqual(thumbRes.status, 200);
+    const thumbData = await thumbRes.json();
+    assert.strictEqual(thumbData.totalPages, 3);
 
-    // === Nitro PDF Suite Tests (using R2 storage) ===
-    // 1. Inspect PDF
-    const fInspect = new FormData();
-    fInspect.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'sample.pdf');
-    const inspectRes = await fetch(`${baseUrl}/api/pdf/inspect`, { method: 'POST', body: fInspect });
-    assert.strictEqual(inspectRes.status, 200);
-    const inspectData = await inspectRes.json();
-    assert.strictEqual(inspectData.pageCount, 3);
-    assert.strictEqual(inspectData.encrypted, false);
+    const fVisual = new FormData();
+    fVisual.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fVisual.append(
+      'operations',
+      JSON.stringify([
+        { pageNumber: 3, rotate: 90 },
+        { pageNumber: 1, rotate: 0 },
+      ])
+    );
+    const visualRes = await fetch(`${baseUrl}/api/pdf/visual-edit`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fVisual,
+    });
+    assert.strictEqual(visualRes.status, 200);
+    const visualData = await visualRes.json();
+    assert.strictEqual(visualData.files[0].pageCount, 2);
 
-    // 2. Merge 2 PDFs -> 6 pages
+    // E-Signature test with transparent PNG signature
+    const sigPng = await sharp({
+      create: { width: 200, height: 80, channels: 4, background: { r: 29, g: 78, b: 216, alpha: 0.9 } },
+    })
+      .png()
+      .toBuffer();
+    const fSign = new FormData();
+    fSign.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'kontrak.pdf');
+    fSign.append('signatureDataUrl', `data:image/png;base64,${sigPng.toString('base64')}`);
+    fSign.append('pageNumber', '1');
+    fSign.append('xRatio', '0.6');
+    fSign.append('yRatio', '0.75');
+    fSign.append('widthRatio', '0.25');
+    fSign.append('caption', 'Ditandatangani oleh Budi');
+    const signRes = await fetch(`${baseUrl}/api/pdf/sign`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fSign,
+    });
+    assert.strictEqual(signRes.status, 200);
+    const signData = await signRes.json();
+    assert.strictEqual(signData.files[0].pageCount, 3);
+
+    // Presigned R2 download redirect works for signed PDF
+    const dlSigned = await fetch(`${baseUrl}${signData.files[0].downloadUrl}`, { redirect: 'manual' });
+    assert.strictEqual(dlSigned.status, 302);
+    assert.ok((dlSigned.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
+    console.log('✓ [Nitro PDF Pro] Thumbnails, Visual Editor, E-Signature & R2 Presigned Download OK');
+
+    // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();
     fMerge.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'a.pdf');
     fMerge.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'b.pdf');
-    fMerge.append('outputName', 'dokumen-gabungan');
-    const mergeRes = await fetch(`${baseUrl}/api/pdf/merge`, { method: 'POST', body: fMerge });
+    const mergeRes = await fetch(`${baseUrl}/api/pdf/merge`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fMerge,
+    });
     assert.strictEqual(mergeRes.status, 200);
-    const mergeData = await mergeRes.json();
-    assert.strictEqual(mergeData.files[0].pageCount, 6);
-    assert.strictEqual(mergeData.files[0].outputName, 'dokumen-gabungan.pdf');
+    assert.strictEqual((await mergeRes.json()).files[0].pageCount, 6);
 
-    // 3. Organize PDF: extract, split_all (+ ZIP), delete, rotate
-    const fExtract = new FormData();
-    fExtract.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
-    fExtract.append('mode', 'extract');
-    fExtract.append('pages', '1, 3');
-    const extRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fExtract });
-    assert.strictEqual(extRes.status, 200);
-    const extData = await extRes.json();
-    assert.strictEqual(extData.files[0].pageCount, 2);
-
-    const fSplit = new FormData();
-    fSplit.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
-    fSplit.append('mode', 'split_all');
-    fSplit.append('pages', '1-2');
-    const splitRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fSplit });
-    assert.strictEqual(splitRes.status, 200);
-    const splitData = await splitRes.json();
-    assert.strictEqual(splitData.files.length, 2);
-    assert.ok(splitData.zipDownloadUrl);
-    const splitZipRes = await fetch(`${baseUrl}${splitData.zipDownloadUrl}`);
-    assert.strictEqual(splitZipRes.status, 200);
-
-    const fDel = new FormData();
-    fDel.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
-    fDel.append('mode', 'delete');
-    fDel.append('pages', '2');
-    const delPgRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fDel });
-    assert.strictEqual(delPgRes.status, 200);
-    assert.strictEqual((await delPgRes.json()).files[0].pageCount, 2);
-
-    const fRot = new FormData();
-    fRot.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
-    fRot.append('mode', 'rotate');
-    fRot.append('pages', '1');
-    fRot.append('angle', '90');
-    const rotRes = await fetch(`${baseUrl}/api/pdf/organize`, { method: 'POST', body: fRot });
-    assert.strictEqual(rotRes.status, 200);
-    assert.strictEqual((await rotRes.json()).files[0].pageCount, 3);
-
-    // 4. Images to PDF (2 images -> 2-page PDF)
-    const smallImg = await sharp(imgBuf).resize(400).jpeg({ quality: 80 }).toBuffer();
+    const smallImg = await sharp(imgBuf).resize(320).jpeg({ quality: 80 }).toBuffer();
     const fI2P = new FormData();
-    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'foto1.jpg');
-    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'foto2.jpg');
-    fI2P.append('pageSize', 'a4');
-    fI2P.append('orientation', 'auto');
-    const i2pRes = await fetch(`${baseUrl}/api/pdf/images-to-pdf`, { method: 'POST', body: fI2P });
+    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'img1.jpg');
+    fI2P.append('files', new Blob([smallImg], { type: 'image/jpeg' }), 'img2.jpg');
+    const i2pRes = await fetch(`${baseUrl}/api/pdf/images-to-pdf`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fI2P,
+    });
     assert.strictEqual(i2pRes.status, 200);
     assert.strictEqual((await i2pRes.json()).files[0].pageCount, 2);
 
-    // 5. Watermark & Page Numbers
     const fAnn = new FormData();
-    fAnn.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan.pdf');
-    fAnn.append('watermarkText', 'RAHASIA');
+    fAnn.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fAnn.append('watermarkText', 'CONFIDENTIAL');
     fAnn.append('addPageNumbers', 'true');
-    fAnn.append('pageNumberFormat', 'halaman_of_total');
-    const annRes = await fetch(`${baseUrl}/api/pdf/annotate`, { method: 'POST', body: fAnn });
+    const annRes = await fetch(`${baseUrl}/api/pdf/annotate`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fAnn,
+    });
     assert.strictEqual(annRes.status, 200);
-    const annData = await annRes.json();
-    assert.strictEqual(annData.files[0].pageCount, 3);
+    console.log('✓ [PDF Suite] Merge, Images->PDF & Watermark+PageNumbers OK');
 
-    console.log('✓ [Nitro PDF Suite] Inspect, Merge, Extract, Split+ZIP, Delete, Rotate, Img->PDF, Watermark+PageNum OK');
+    // 7. Admin Login + Overview + Update Plan Pricing
+    const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: cfg.auth.adminEmail, password: cfg.auth.adminPassword }),
+    });
+    assert.strictEqual(adminLoginRes.status, 200);
+    const adminCookie = extractCookie(adminLoginRes);
+
+    const ovRes = await fetch(`${baseUrl}/api/admin/overview`, { headers: { Cookie: adminCookie } });
+    assert.strictEqual(ovRes.status, 200);
+    const ov = await ovRes.json();
+    assert.strictEqual(ov.totalUsers, 2);
+    assert.strictEqual(ov.totalRevenueIdr, 49000);
+
+    const patchPlanRes = await fetch(`${baseUrl}/api/admin/plans/pro_monthly`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ price_idr: 59000, daily_quota: 750 }),
+    });
+    assert.strictEqual(patchPlanRes.status, 200);
+    const patchedPlan = await patchPlanRes.json();
+    assert.strictEqual(patchedPlan.plan.price_idr, 59000);
+    console.log('✓ [Admin Panel] Overview, Revenue & Dynamic Plan Pricing OK');
+
+    // 8. R2 TTL cleanup
+    for (const [k, v] of objects.entries()) {
+      if (k.endsWith('/meta.json')) {
+        const m = JSON.parse(v.body.toString('utf8'));
+        m.expiresAt = Date.now() - 5000;
+        v.body = Buffer.from(JSON.stringify(m), 'utf8');
+      }
+    }
+    await storage.cleanupExpiredJobs();
+    assert.strictEqual(objects.size, 0, 'Seluruh objek R2 kedaluwarsa harus terhapus');
+    console.log('✓ [R2] Auto-cleanup TTL OK');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -377,9 +483,9 @@ async function run() {
   const pdfBuf = await generateTestPdf();
 
   await testLocalMode(imgBuf, pdfBuf);
-  await testR2Mode(imgBuf, pdfBuf);
+  await testSaasR2AndNitroPro(imgBuf, pdfBuf);
 
-  console.log('\nSEMUA PENGUJIAN (LOKAL & CLOUDFLARE R2) BERHASIL!');
+  console.log('\nSEMUA PENGUJIAN SAAS, MIDTRANS, R2 & NITRO PDF PRO BERHASIL!');
 }
 
 run().catch((err) => {

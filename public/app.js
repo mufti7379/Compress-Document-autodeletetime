@@ -268,8 +268,10 @@
       if (xhr.status >= 200 && xhr.status < 300 && payload) {
         state.currentJobId = payload.jobId;
         renderResults(payload);
+        if (window.KompressSaas) window.KompressSaas.refreshSession();
       } else {
         showAlert((payload && payload.error) || `Kompresi gagal (HTTP ${xhr.status}).`);
+        if (window.KompressSaas && payload) window.KompressSaas.handleApiUpgrade(payload);
         renderQueue();
       }
     };
@@ -430,12 +432,12 @@
       }
       if (data.ghostscript) {
         els.engineBadge.textContent =
-          data.engines && data.engines.qpdf && data.engines.libreoffice
-            ? 'PDF Suite: Lengkap (GS + QPDF + Office)'
-            : 'PDF Engine: Ghostscript Aktif';
+          data.engines && data.engines.qpdf && data.engines.libreoffice && data.engines.tesseract
+            ? 'Engine: Penuh (GS + QPDF + LO + OCR)'
+            : 'Engine: Ghostscript Aktif';
         els.engineBadge.className = 'pill pill-success';
       } else {
-        els.engineBadge.textContent = 'PDF Engine: Lokal (Gunakan Docker untuk Suite Penuh)';
+        els.engineBadge.textContent = 'Engine: Mode Lokal';
         els.engineBadge.className = 'pill pill-warning';
       }
       window.dispatchEvent(new CustomEvent('kompress:health', { detail: data }));

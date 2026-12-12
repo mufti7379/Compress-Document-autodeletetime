@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 require('dotenv').config();
 
 function parsePositiveInt(value, fallback) {
@@ -26,7 +27,6 @@ function normalizeR2Endpoint(rawEndpoint, accountId) {
   }
   try {
     const parsed = new URL(cleaned);
-    // R2 S3 endpoint harus berupa origin saja (tanpa /<nama-bucket> di belakangnya)
     return parsed.origin;
   } catch {
     return cleaned.replace(/\/+$/, '');
@@ -56,10 +56,41 @@ const r2DownloadMode =
     ? 'proxy'
     : 'presigned';
 
+// Database config (MySQL 8.4 or automatic in-memory fallback for local dev/tests)
+const dbHost = cleanEnv(process.env.DB_HOST);
+const dbUser = cleanEnv(process.env.DB_USER);
+const dbPassword = cleanEnv(process.env.DB_PASSWORD);
+const dbName = cleanEnv(process.env.DB_NAME) || 'kompress_saas';
+const dbPort = parsePositiveInt(process.env.DB_PORT, 3306);
+const dbConfigured = Boolean(dbHost && dbUser);
+const requestedDbDriver = (process.env.DB_DRIVER || 'auto').trim().toLowerCase();
+const dbDriver =
+  requestedDbDriver === 'mysql'
+    ? 'mysql'
+    : requestedDbDriver === 'memory'
+    ? 'memory'
+    : dbConfigured
+    ? 'mysql'
+    : 'memory';
+
+// Auth / SaaS config
+const jwtSecret =
+  cleanEnv(process.env.JWT_SECRET) ||
+  crypto.createHash('sha256').update(`kompress-dev-secret-${dbName}`).digest('hex');
+
+const saasEnforcePlans = cleanEnv(process.env.SAAS_ENFORCE_PLANS || 'true').toLowerCase() !== 'false';
+
+// Midtrans config
+const midtransServerKey = cleanEnv(process.env.MIDTRANS_SERVER_KEY);
+const midtransClientKey = cleanEnv(process.env.MIDTRANS_CLIENT_KEY);
+const midtransIsProduction =
+  cleanEnv(process.env.MIDTRANS_IS_PRODUCTION || 'false').toLowerCase() === 'true';
+
 const config = {
   port: parsePositiveInt(process.env.PORT, 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
-  maxFileSizeMB: parsePositiveInt(process.env.MAX_FILE_SIZE_MB, 50),
+  appUrl: cleanEnv(process.env.APP_URL) || (cleanEnv(process.env.APP_DOMAIN) ? `https://${cleanEnv(process.env.APP_DOMAIN)}` : 'http://localhost:3000'),
+  maxFileSizeMB: parsePositiveInt(process.env.MAX_FILE_SIZE_MB, 100),
   maxBatchFiles: parsePositiveInt(process.env.MAX_BATCH_FILES, 20),
   cleanupTtlMinutes: parsePositiveInt(process.env.CLEANUP_TTL_MINUTES, 30),
   storageDir: path.resolve(process.env.STORAGE_DIR || path.join(__dirname, '..', 'tmp')),
@@ -74,6 +105,39 @@ const config = {
     bucketName: r2BucketName,
     prefix: normalizePrefix(process.env.R2_PREFIX || 'kompress'),
     downloadMode: r2DownloadMode,
+  },
+  db: {
+    driver: dbDriver,
+    configured: dbConfigured,
+    host: dbHost,
+    port: dbPort,
+    user: dbUser,
+    password: dbPassword,
+    database: dbName,
+  },
+  auth: {
+    jwtSecret,
+    tokenTtlDays: parsePositiveInt(process.env.AUTH_TOKEN_TTL_DAYS, 14),
+    adminEmail: cleanEnv(process.env.ADMIN_EMAIL).toLowerCase(),
+    adminPassword: cleanEnv(process.env.ADMIN_PASSWORD),
+    adminName: cleanEnv(process.env.ADMIN_NAME) || 'Administrator',
+  },
+  saas: {
+    enforcePlans: saasEnforcePlans,
+    guestDailyQuota: parsePositiveInt(process.env.GUEST_DAILY_QUOTA, 3),
+    guestMaxFileMB: parsePositiveInt(process.env.GUEST_MAX_FILE_MB, 10),
+  },
+  midtrans: {
+    configured: Boolean(midtransServerKey && midtransClientKey),
+    serverKey: midtransServerKey,
+    clientKey: midtransClientKey,
+    isProduction: midtransIsProduction,
+    snapBaseUrl: midtransIsProduction
+      ? 'https://app.midtrans.com'
+      : 'https://app.sandbox.midtrans.com',
+    apiBaseUrl: midtransIsProduction
+      ? 'https://api.midtrans.com'
+      : 'https://api.sandbox.midtrans.com',
   },
 };
 

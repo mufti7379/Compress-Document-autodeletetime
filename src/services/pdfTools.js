@@ -28,18 +28,20 @@ async function detectBinary(key, candidates, versionArg = '--version') {
 
 async function detectEngines() {
   const isWin = process.platform === 'win32';
-  const [ghostscript, pdftoppm, qpdf, libreoffice] = await Promise.all([
+  const [ghostscript, pdftoppm, qpdf, libreoffice, tesseract] = await Promise.all([
     detectBinary('gs', isWin ? ['gswin64c', 'gswin32c', 'gs'] : ['gs'], '--version'),
     detectBinary('pdftoppm', ['pdftoppm'], '-v'),
     detectBinary('qpdf', ['qpdf'], '--version'),
     detectBinary('soffice', isWin ? ['soffice', 'soffice.exe'] : ['soffice', 'libreoffice'], '--version'),
+    detectBinary('tesseract', ['tesseract'], '--version'),
   ]);
   return {
     ghostscript: Boolean(ghostscript),
     pdftoppm: Boolean(pdftoppm),
     qpdf: Boolean(qpdf),
     libreoffice: Boolean(libreoffice),
-    bins: { ghostscript, pdftoppm, qpdf, libreoffice },
+    tesseract: Boolean(tesseract),
+    bins: { ghostscript, pdftoppm, qpdf, libreoffice, tesseract },
   };
 }
 
@@ -640,6 +642,274 @@ async function officeToPdf(buffer, originalName) {
   }
 }
 
+/**
+ * 7a. Render lightweight page thumbnails for Visual Page Editor & E-Signature preview
+ */
+async function renderPageThumbnails(buffer, { maxPages = 40, dpi = 65 } = {}) {
+  const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+  const pages = doc.getPages();
+  const totalPages = pages.length;
+  const limit = Math.min(totalPages, maxPages);
+  const pageItems = pages.slice(0, limit).map((p, idx) => ({
+    pageNumber: idx + 1,
+    width: Math.round(p.getWidth()),
+    height: Math.round(p.getHeight()),
+    rotation: p.getRotation().angle || 0,
+    thumbnailDataUrl: null,
+  }));
+
+  const engines = await detectEngines();
+  if (!engines.bins.pdftoppm) {
+    return { totalPages, renderedCount: limit, hasThumbnails: false, pages: pageItems };
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-thumbs-'));
+  const inputPath = path.join(workDir, 'input.pdf');
+  await fsp.writeFile(inputPath, buffer);
+
+  try {
+    const prefix = path.join(workDir, 'thumb');
+    await execFileAsync(
+      engines.bins.pdftoppm,
+      ['-jpeg', '-r', String(Math.max(45, Math.min(120, dpi))), '-f', '1', '-l', String(limit), inputPath, prefix],
+      { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
+    );
+
+    const files = (await fsp.readdir(workDir))
+      .filter((f) => f.startsWith('thumb') && f.endsWith('.jpg'))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    for (let i = 0; i < Math.min(files.length, pageItems.length); i += 1) {
+      const buf = await fsp.readFile(path.join(workDir, files[i]));
+      pageItems[i].thumbnailDataUrl = `data:image/jpeg;base64,${buf.toString('base64')}`;
+    }
+
+    return { totalPages, renderedCount: limit, hasThumbnails: files.length > 0, pages: pageItems };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 7b. Visual Page Editor — reorder, per-page rotate, and delete pages
+ * operations: [{ pageNumber: 1..N, rotate: 0|90|180|270 }]
+ */
+async function visualEditPdf(buffer, operations) {
+  if (!Array.isArray(operations) || operations.length === 0) {
+    throw new Error('Minimal 1 halaman harus dipertahankan pada dokumen.');
+  }
+  const src = await PDFDocument.load(buffer, { ignoreEncryption: true });
+  const totalPages = src.getPageCount();
+  const out = await PDFDocument.create();
+
+  for (const op of operations) {
+    const pageNum = Number.parseInt(op.pageNumber, 10);
+    if (!Number.isFinite(pageNum) || pageNum < 1 || pageNum > totalPages) {
+      throw new Error(`Nomor halaman tidak valid: ${op.pageNumber}`);
+    }
+    const [copied] = await out.copyPages(src, [pageNum - 1]);
+    const extraRot = ((Number(op.rotate || 0) % 360) + 360) % 360;
+    if (extraRot !== 0) {
+      const cur = copied.getRotation().angle || 0;
+      copied.setRotation(degrees((cur + extraRot) % 360));
+    }
+    out.addPage(copied);
+  }
+
+  const bytes = await out.save({ useObjectStreams: true });
+  return { buffer: Buffer.from(bytes), pageCount: operations.length, totalSourcePages: totalPages };
+}
+
+/**
+ * 8. Digital E-Signature — stamp transparent PNG signature + optional date/signer caption
+ */
+async function signPdf(pdfBuffer, signatureBuffer, options = {}) {
+  if (!signatureBuffer || signatureBuffer.length === 0) {
+    throw new Error('Gambar tanda tangan wajib dibuat atau diunggah.');
+  }
+
+  const normalizedPng = await sharp(signatureBuffer, { failOn: 'none' }).png().toBuffer();
+  const doc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  const sigImg = await doc.embedPng(normalizedPng);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+
+  const pages = doc.getPages();
+  const total = pages.length;
+  const applyAll = Boolean(options.applyAllPages);
+  const targetPageNum = Math.max(1, Math.min(total, Number.parseInt(options.pageNumber || '1', 10) || 1));
+
+  // Browser ratios: xRatio (0..1 left), yRatio (0..1 top), widthRatio (0.08..0.85 of page width)
+  const xRatio = Math.max(0, Math.min(0.95, Number(options.xRatio ?? 0.62)));
+  const yRatio = Math.max(0, Math.min(0.95, Number(options.yRatio ?? 0.78)));
+  const widthRatio = Math.max(0.08, Math.min(0.85, Number(options.widthRatio ?? 0.24)));
+  const caption = String(options.caption || '').trim().slice(0, 100);
+
+  const aspect = sigImg.height / Math.max(1, sigImg.width);
+  const targetIndices = applyAll
+    ? Array.from({ length: total }, (_, i) => i)
+    : [targetPageNum - 1];
+
+  for (const idx of targetIndices) {
+    const page = pages[idx];
+    const { width: pageW, height: pageH } = page.getSize();
+
+    const drawW = pageW * widthRatio;
+    const drawH = Math.min(pageH * 0.4, drawW * aspect);
+    const x = Math.max(8, Math.min(pageW - drawW - 8, xRatio * pageW));
+    const topPx = yRatio * pageH;
+    const y = Math.max(caption ? 22 : 8, Math.min(pageH - drawH - 8, pageH - topPx - drawH));
+
+    page.drawImage(sigImg, { x, y, width: drawW, height: drawH });
+
+    if (caption) {
+      const capSize = 9;
+      page.drawText(caption, {
+        x,
+        y: Math.max(6, y - 12),
+        size: capSize,
+        font,
+        color: rgb(0.2, 0.25, 0.35),
+      });
+    }
+  }
+
+  const bytes = await doc.save({ useObjectStreams: true });
+  return {
+    buffer: Buffer.from(bytes),
+    pageCount: total,
+    signedPages: targetIndices.length,
+  };
+}
+
+/**
+ * 9. PDF -> Word (DOCX) via LibreOffice headless writer_pdf_import
+ */
+async function pdfToWord(buffer) {
+  const engines = await detectEngines();
+  if (!engines.bins.libreoffice) {
+    throw new Error(
+      'Konversi PDF ke Word (DOCX) membutuhkan LibreOffice headless. Jalankan melalui Docker untuk mengaktifkannya.'
+    );
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-pdf2docx-'));
+  const profileDir = path.join(workDir, `lo-profile-${crypto.randomBytes(4).toString('hex')}`);
+  const inputPath = path.join(workDir, 'source.pdf');
+  const outDir = path.join(workDir, 'out');
+  await fsp.mkdir(outDir, { recursive: true });
+  await fsp.writeFile(inputPath, buffer);
+
+  try {
+    const profileUrl = `file://${profileDir.replace(/\\/g, '/')}`;
+    const args = [
+      '--headless',
+      '--nologo',
+      '--nofirststartwizard',
+      '--norestore',
+      `-env:UserInstallation=${profileUrl}`,
+      '--infilter=writer_pdf_import',
+      '--convert-to',
+      'docx',
+      '--outdir',
+      outDir,
+      inputPath,
+    ];
+
+    await execFileAsync(engines.bins.libreoffice, args, {
+      timeout: 180000,
+      maxBuffer: 10 * 1024 * 1024,
+      env: { ...process.env, HOME: workDir },
+    });
+
+    const outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.docx'));
+    if (outFiles.length === 0) {
+      throw new Error('LibreOffice gagal mengonversi PDF menjadi DOCX.');
+    }
+    const docxBuffer = await fsp.readFile(path.join(outDir, outFiles[0]));
+    return { buffer: docxBuffer, engine: 'libreoffice' };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * 10. OCR PDF (Scan -> Searchable PDF + Extracted TXT) via pdftoppm + Tesseract (ind+eng)
+ */
+async function ocrPdf(buffer, options = {}) {
+  const engines = await detectEngines();
+  if (!engines.bins.tesseract || (!engines.bins.pdftoppm && !engines.bins.ghostscript)) {
+    throw new Error(
+      'Fitur OCR membutuhkan Tesseract OCR dan Poppler (pdftoppm). Jalankan melalui Docker untuk mengaktifkannya.'
+    );
+  }
+
+  const allowedLangs = new Set(['ind+eng', 'ind', 'eng']);
+  const lang = allowedLangs.has(options.lang) ? options.lang : 'ind+eng';
+  const dpi = Math.max(150, Math.min(300, Number(options.dpi || 200)));
+
+  let targetBuffer = buffer;
+  if (options.pages && String(options.pages).trim()) {
+    const filtered = await organizePdf(buffer, { mode: 'extract', pages: options.pages });
+    targetBuffer = filtered.outputs[0].buffer;
+  }
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-ocr-'));
+  const inputPath = path.join(workDir, 'input.pdf');
+  await fsp.writeFile(inputPath, targetBuffer);
+
+  try {
+    const imgPrefix = path.join(workDir, 'page');
+    await execFileAsync(engines.bins.pdftoppm, ['-png', '-r', String(dpi), inputPath, imgPrefix], {
+      timeout: 180000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+
+    const pageImages = (await fsp.readdir(workDir))
+      .filter((f) => f.startsWith('page') && f.endsWith('.png'))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    if (pageImages.length === 0) {
+      throw new Error('Tidak ada halaman yang berhasil dirender untuk OCR.');
+    }
+
+    const mergedPdf = await PDFDocument.create();
+    const extractedParts = [];
+
+    for (let i = 0; i < pageImages.length; i += 1) {
+      const imgPath = path.join(workDir, pageImages[i]);
+      const outBase = path.join(workDir, `ocr-${i + 1}`);
+      await execFileAsync(
+        engines.bins.tesseract,
+        [imgPath, outBase, '-l', lang, 'pdf', 'txt'],
+        { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
+      );
+
+      const pagePdfBuf = await fsp.readFile(`${outBase}.pdf`);
+      const pageTxt = await fsp.readFile(`${outBase}.txt`, 'utf8').catch(() => '');
+      extractedParts.push(`--- Halaman ${i + 1} ---\n${pageTxt.trim()}`);
+
+      const loaded = await PDFDocument.load(pagePdfBuf, { ignoreEncryption: true });
+      const copied = await mergedPdf.copyPages(loaded, loaded.getPageIndices());
+      for (const p of copied) mergedPdf.addPage(p);
+    }
+
+    const searchablePdfBuf = Buffer.from(await mergedPdf.save({ useObjectStreams: true }));
+    const fullText = extractedParts.join('\n\n');
+    const textBuffer = Buffer.from(fullText, 'utf8');
+
+    return {
+      pdfBuffer: searchablePdfBuf,
+      textBuffer,
+      textPreview: fullText.slice(0, 1500),
+      pageCount: pageImages.length,
+      lang,
+      engine: 'tesseract',
+    };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 module.exports = {
   OFFICE_EXTENSIONS,
   detectEngines,
@@ -653,4 +923,9 @@ module.exports = {
   protectPdf,
   unlockPdf,
   officeToPdf,
+  renderPageThumbnails,
+  visualEditPdf,
+  signPdf,
+  pdfToWord,
+  ocrPdf,
 };

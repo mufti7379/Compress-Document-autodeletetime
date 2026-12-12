@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kompress Studio — Kompresi Gambar &amp; Suite PDF Lengkap</title>
+  <title>Kompress Studio Pro — Suite PDF &amp; Kompresi Dokumen</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -19,19 +19,32 @@
           </svg>
         </div>
         <div>
-          <h1>Kompress Studio</h1>
-          <p class="subtitle">Kompresi Gambar &amp; PDF Studio Lengkap — Privat di Server Sendiri</p>
+          <h1>Kompress Studio <span class="pro-word">Pro</span></h1>
+          <p class="subtitle">Suite PDF Lengkap &amp; Kompresi Dokumen — Privat di Server Sendiri</p>
         </div>
       </div>
 
-      <div class="status-pills">
-        <span id="storageBadge" class="pill pill-muted">Storage: ...</span>
-        <span id="engineBadge" class="pill pill-muted">Memeriksa engine...</span>
-        <span id="limitsBadge" class="pill pill-muted">Memuat batas...</span>
+      <div class="topbar-right">
+        <div class="status-pills">
+          <span id="quotaBadge" class="pill pill-muted">Kuota: ...</span>
+          <span id="storageBadge" class="pill pill-muted">Storage: ...</span>
+          <span id="engineBadge" class="pill pill-muted">Engine: ...</span>
+          <span id="limitsBadge" class="pill pill-muted hidden"></span>
+        </div>
+        <div class="account-bar">
+          <button id="openPricingBtn" type="button" class="btn btn-pro btn-sm">★ Upgrade Pro</button>
+          <button id="openAdminBtn" type="button" class="btn btn-secondary btn-sm hidden">Admin Panel</button>
+          <button id="openAuthBtn" type="button" class="btn btn-secondary btn-sm">Masuk / Daftar</button>
+          <div id="userChip" class="user-chip hidden">
+            <span id="userNameLabel">User</span>
+            <span id="userPlanTag" class="tag">Free</span>
+            <button id="logoutBtn" type="button" class="btn-link">Keluar</button>
+          </div>
+        </div>
       </div>
     </header>
 
-    <!-- Tool Suite Navigation Bar (Nitro PDF Style) -->
+    <!-- Tool Suite Navigation Bar -->
     <nav class="tool-nav" aria-label="Pilih alat dokumen">
       <button type="button" class="tool-tab active" data-tool="compress">
         <span class="tab-dot">⚡</span> Kompres
@@ -42,17 +55,29 @@
       <button type="button" class="tool-tab" data-tool="organize">
         <span class="tab-dot">✂️</span> Kelola Halaman
       </button>
+      <button type="button" class="tool-tab" data-tool="visual">
+        <span class="tab-dot">🎨</span> Editor Visual <span class="pro-mini">PRO</span>
+      </button>
+      <button type="button" class="tool-tab" data-tool="sign">
+        <span class="tab-dot">✍️</span> Tanda Tangan <span class="pro-mini">PRO</span>
+      </button>
       <button type="button" class="tool-tab" data-tool="imgpdf">
         <span class="tab-dot">🖼️</span> Gambar ↔ PDF
       </button>
       <button type="button" class="tool-tab" data-tool="annotate">
         <span class="tab-dot">🏷️</span> Watermark &amp; Nomor
       </button>
+      <button type="button" class="tool-tab" data-tool="pdf2word">
+        <span class="tab-dot">📝</span> PDF → Word <span class="pro-mini">PRO</span>
+      </button>
+      <button type="button" class="tool-tab" data-tool="ocr">
+        <span class="tab-dot">🔍</span> OCR Scan <span class="pro-mini">PRO</span>
+      </button>
       <button type="button" class="tool-tab" data-tool="security">
-        <span class="tab-dot">🔒</span> Kunci &amp; Buka PDF
+        <span class="tab-dot">🔒</span> Kunci &amp; Buka <span class="pro-mini">PRO</span>
       </button>
       <button type="button" class="tool-tab" data-tool="office">
-        <span class="tab-dot">📄</span> Office → PDF
+        <span class="tab-dot">📄</span> Office → PDF <span class="pro-mini">PRO</span>
       </button>
     </nav>
 
@@ -124,14 +149,7 @@
             </div>
 
             <div class="summary-actions">
-              <a id="downloadZipBtn" href="#" class="btn btn-primary hidden" download>
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                Unduh Semua (ZIP)
-              </a>
+              <a id="downloadZipBtn" href="#" class="btn btn-primary hidden" download>Unduh Semua (ZIP)</a>
               <button id="resetBtn" type="button" class="btn btn-secondary">Kompres Lagi</button>
             </div>
           </div>
@@ -239,11 +257,10 @@
             <button type="button" class="chip" data-resize="1280">HD (1280)</button>
             <button type="button" class="chip" data-resize="1080">MedSos (1080)</button>
           </div>
-          <p class="field-help">Rasio aspek gambar selalu dijaga dan gambar kecil tidak diperbesar.</p>
 
           <label class="checkbox-row mt-12">
             <input id="stripMetadata" type="checkbox" checked />
-            <span>Hapus metadata EXIF (lokasi, kamera) untuk privasi &amp; ukuran lebih kecil</span>
+            <span>Hapus metadata EXIF untuk privasi &amp; ukuran lebih kecil</span>
           </label>
         </div>
 
@@ -261,7 +278,10 @@
             <h2 id="studioTitle" class="studio-title">Gabung PDF</h2>
             <p id="studioDesc" class="muted-sm">Gabungkan beberapa file PDF menjadi satu dokumen utuh sesuai urutan.</p>
           </div>
-          <span id="studioEngineTag" class="pill pill-muted hidden"></span>
+          <div class="status-pills">
+            <span id="studioProTag" class="pill pill-pro hidden">Fitur Pro</span>
+            <span id="studioEngineTag" class="pill pill-muted hidden"></span>
+          </div>
         </div>
 
         <div id="studioDropzone" class="dropzone" tabindex="0" role="button">
@@ -279,6 +299,7 @@
 
         <div id="studioAlert" class="alert hidden" role="alert"></div>
 
+        <!-- Standard File Queue -->
         <div id="studioQueueSection" class="card-section hidden">
           <div class="section-header">
             <div>
@@ -293,6 +314,44 @@
           <ul id="studioQueueList" class="file-list"></ul>
         </div>
 
+        <!-- Visual Page Editor Grid -->
+        <div id="visualEditorSection" class="card-section hidden">
+          <div class="section-header">
+            <div>
+              <h3>Kanvas Halaman PDF <span id="visualPageCount" class="badge">0</span></h3>
+              <p class="muted-sm">Seret kartu untuk ubah urutan, klik ↻ untuk putar, atau ✕ untuk hapus halaman.</p>
+            </div>
+            <div class="header-actions">
+              <button id="visualRestoreBtn" type="button" class="btn btn-ghost btn-sm">Pulihkan Semua</button>
+            </div>
+          </div>
+          <div id="visualGrid" class="visual-grid"></div>
+        </div>
+
+        <!-- E-Signature Interactive Placement Stage -->
+        <div id="signStageSection" class="card-section hidden">
+          <div class="section-header">
+            <div>
+              <h3>Preview Penempatan Tanda Tangan</h3>
+              <p class="muted-sm">Klik atau seret kotak tanda tangan di atas halaman PDF untuk mengatur posisi.</p>
+            </div>
+            <div class="header-actions">
+              <button id="signPrevPage" type="button" class="btn btn-secondary btn-sm">‹</button>
+              <span id="signPageLabel" class="pill">Hal 1 / 1</span>
+              <button id="signNextPage" type="button" class="btn btn-secondary btn-sm">›</button>
+            </div>
+          </div>
+          <div id="signPageStage" class="sign-stage">
+            <img id="signPageImg" class="sign-page-img hidden" alt="Preview halaman PDF" />
+            <div id="signPageFallback" class="sign-page-fallback">Halaman PDF</div>
+            <div id="signOverlayBox" class="sign-overlay hidden">
+              <img id="signOverlayImg" alt="Tanda tangan" />
+              <span id="signOverlayCaption" class="sign-overlay-caption"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Progress -->
         <div id="studioProgress" class="progress-card hidden">
           <div class="progress-header">
             <div class="spinner" aria-hidden="true"></div>
@@ -306,6 +365,7 @@
           </div>
         </div>
 
+        <!-- Results -->
         <div id="studioResultsSection" class="card-section hidden">
           <div class="summary-banner">
             <div class="summary-stats">
@@ -320,6 +380,13 @@
             </div>
           </div>
           <ul id="studioResultsList" class="file-list"></ul>
+          <div id="ocrPreviewBox" class="ocr-preview hidden">
+            <div class="section-header">
+              <strong>Cuplikan Teks OCR</strong>
+              <button id="copyOcrBtn" type="button" class="btn btn-ghost btn-sm">Salin Teks</button>
+            </div>
+            <pre id="ocrPreviewText"></pre>
+          </div>
           <p id="studioExpiryNote" class="expiry-note"></p>
         </div>
       </section>
@@ -333,7 +400,7 @@
           <div class="field-group">
             <label for="mergeOutputName" class="field-label">Nama File Hasil (opsional)</label>
             <input id="mergeOutputName" type="text" class="text-input" placeholder="gabungan-pdf" />
-            <p class="field-help">Gunakan tombol ↑ / ↓ pada daftar file untuk mengatur urutan halaman gabungan.</p>
+            <p class="field-help">Gunakan tombol ↑ / ↓ pada daftar file untuk mengatur urutan gabungan.</p>
           </div>
         </div>
 
@@ -360,15 +427,13 @@
               </button>
             </div>
           </div>
-
           <div class="field-group">
             <label for="orgPagesInput" class="field-label">Rentang Halaman</label>
             <input id="orgPagesInput" type="text" class="text-input" placeholder="Contoh: 1-3, 5, 8-10" />
-            <p id="orgPagesHelp" class="field-help">Kosongkan untuk menerapkan ke semua halaman (wajib diisi pada mode Hapus).</p>
+            <p class="field-help">Kosongkan untuk semua halaman (wajib diisi pada mode Hapus).</p>
           </div>
-
           <div id="orgRotateWrap" class="field-group hidden">
-            <label for="orgAngleSelect" class="field-label">Sudut Putar (Searah Jarum Jam)</label>
+            <label for="orgAngleSelect" class="field-label">Sudut Putar</label>
             <select id="orgAngleSelect" class="select-input">
               <option value="90">90° (Kanan)</option>
               <option value="180">180° (Terbalik)</option>
@@ -377,13 +442,78 @@
           </div>
         </div>
 
-        <!-- 3. IMAGES <-> PDF -->
+        <!-- 3. VISUAL PAGE EDITOR -->
+        <div class="studio-opt hidden" data-opt="visual">
+          <div class="field-group">
+            <div class="section-mini-title">Editor Visual Nitro</div>
+            <p class="field-help">
+              1. Unggah 1 file PDF untuk menampilkan seluruh thumbnail halaman.<br />
+              2. Seret (drag &amp; drop) kartu halaman untuk mengatur urutan.<br />
+              3. Klik <strong>↻</strong> untuk putar 90° atau <strong>✕</strong> untuk hapus halaman.<br />
+              4. Klik <strong>Simpan PDF Baru</strong> untuk mengunduh hasilnya.
+            </p>
+          </div>
+        </div>
+
+        <!-- 4. E-SIGNATURE -->
+        <div class="studio-opt hidden" data-opt="sign">
+          <div class="field-group">
+            <label class="field-label">Cara Membuat Tanda Tangan</label>
+            <div class="segmented seg-3">
+              <button type="button" class="seg-btn active" data-sig-mode="draw">Gambar</button>
+              <button type="button" class="seg-btn" data-sig-mode="type">Ketik</button>
+              <button type="button" class="seg-btn" data-sig-mode="upload">Upload</button>
+            </div>
+          </div>
+
+          <div id="sigDrawWrap" class="field-group">
+            <canvas id="sigCanvas" width="310" height="125" class="sig-canvas"></canvas>
+            <div class="sig-toolbar">
+              <div class="sig-colors">
+                <button type="button" class="color-dot active" data-ink="#0f172a" style="background:#0f172a" title="Hitam"></button>
+                <button type="button" class="color-dot" data-ink="#1d4ed8" style="background:#1d4ed8" title="Biru Tinta"></button>
+                <button type="button" class="color-dot" data-ink="#b91c1c" style="background:#b91c1c" title="Merah"></button>
+              </div>
+              <button id="sigClearBtn" type="button" class="btn btn-ghost btn-sm">Hapus</button>
+            </div>
+          </div>
+
+          <div id="sigTypeWrap" class="field-group hidden">
+            <label for="sigTypeInput" class="field-label">Ketik Nama Tanda Tangan</label>
+            <input id="sigTypeInput" type="text" class="text-input" placeholder="Contoh: Budi Santoso" />
+          </div>
+
+          <div id="sigUploadWrap" class="field-group hidden">
+            <label for="sigUploadInput" class="field-label">Unggah PNG / JPG Tanda Tangan</label>
+            <input id="sigUploadInput" type="file" accept="image/png,image/jpeg,image/webp" class="text-input" />
+          </div>
+
+          <div class="field-group">
+            <div class="slider-header">
+              <label for="sigWidthSlider" class="field-label mb-0">Ukuran Tanda Tangan</label>
+              <strong id="sigWidthVal">24%</strong>
+            </div>
+            <input id="sigWidthSlider" type="range" min="10" max="60" value="24" />
+          </div>
+
+          <div class="field-group">
+            <label for="sigCaptionInput" class="field-label">Keterangan / Tanggal (opsional)</label>
+            <input id="sigCaptionInput" type="text" class="text-input" placeholder="Mis: Ditandatangani 12 Des 2026" />
+          </div>
+
+          <label class="checkbox-row">
+            <input id="sigAllPages" type="checkbox" />
+            <span>Tempel pada seluruh halaman PDF</span>
+          </label>
+        </div>
+
+        <!-- 5. IMAGES <-> PDF -->
         <div class="studio-opt hidden" data-opt="imgpdf">
           <div class="field-group">
             <label class="field-label">Arah Konversi</label>
             <div class="segmented">
               <button type="button" class="seg-btn active" data-imgpdf-dir="img2pdf">Gambar → PDF</button>
-              <button type="button" class="seg-btn" data-imgpdf-dir="pdf2img">PDF → Gambar</button>
+              <button type="button" class="seg-btn" data-imgpdf-dir="pdf2img">PDF → Gambar (PRO)</button>
             </div>
           </div>
 
@@ -425,10 +555,10 @@
             <div class="field-group">
               <label for="p2iDpi" class="field-label">Resolusi (DPI)</label>
               <select id="p2iDpi" class="select-input">
-                <option value="96">96 DPI (Ringan / Layar)</option>
-                <option value="150" selected>150 DPI (Seimbang — Rekomendasi)</option>
+                <option value="96">96 DPI (Ringan)</option>
+                <option value="150" selected>150 DPI (Rekomendasi)</option>
                 <option value="200">200 DPI (Tinggi)</option>
-                <option value="300">300 DPI (Kualitas Cetak)</option>
+                <option value="300">300 DPI (Cetak)</option>
               </select>
             </div>
             <div class="field-group">
@@ -438,7 +568,7 @@
           </div>
         </div>
 
-        <!-- 4. WATERMARK & PAGE NUMBERS -->
+        <!-- 6. WATERMARK & PAGE NUMBERS -->
         <div class="studio-opt hidden" data-opt="annotate">
           <div class="section-mini-title">Watermark Teks</div>
           <div class="field-group">
@@ -516,7 +646,45 @@
           </div>
         </div>
 
-        <!-- 5. SECURITY (PROTECT / UNLOCK) -->
+        <!-- 7. PDF TO WORD -->
+        <div class="studio-opt hidden" data-opt="pdf2word">
+          <div class="field-group">
+            <div class="section-mini-title">PDF → Microsoft Word (.docx)</div>
+            <p class="field-help">
+              Mengonversi file PDF teks menjadi dokumen <strong>.docx</strong> yang bisa diedit ulang di Microsoft Word / LibreOffice / Google Docs.
+            </p>
+            <p class="field-help mt-12">
+              <em>Tips:</em> Jika PDF berupa hasil scan gambar, jalankan fitur <strong>OCR Scan</strong> terlebih dahulu agar teksnya bisa dikenali.
+            </p>
+          </div>
+        </div>
+
+        <!-- 8. OCR SCAN -->
+        <div class="studio-opt hidden" data-opt="ocr">
+          <div class="field-group">
+            <label for="ocrLang" class="field-label">Bahasa Dokumen (Tesseract OCR)</label>
+            <select id="ocrLang" class="select-input">
+              <option value="ind+eng" selected>Indonesia + Inggris (Rekomendasi)</option>
+              <option value="ind">Bahasa Indonesia saja</option>
+              <option value="eng">Bahasa Inggris saja</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="ocrDpi" class="field-label">Resolusi Pembacaan (DPI)</label>
+            <select id="ocrDpi" class="select-input">
+              <option value="150">150 DPI (Lebih Cepat)</option>
+              <option value="200" selected>200 DPI (Akurat &amp; Seimbang)</option>
+              <option value="300">300 DPI (Scan Tulisan Kecil)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="ocrPages" class="field-label">Rentang Halaman (opsional)</label>
+            <input id="ocrPages" type="text" class="text-input" placeholder="Kosong = semua, mis: 1-5" />
+            <p class="field-help">Menghasilkan 2 file sekaligus: <strong>Searchable PDF</strong> (bisa blok/copy teks) dan file teks <strong>.txt</strong>.</p>
+          </div>
+        </div>
+
+        <!-- 9. SECURITY -->
         <div class="studio-opt hidden" data-opt="security">
           <div class="field-group">
             <label class="field-label">Mode Keamanan</label>
@@ -554,7 +722,7 @@
           </div>
         </div>
 
-        <!-- 6. OFFICE TO PDF -->
+        <!-- 10. OFFICE TO PDF -->
         <div class="studio-opt hidden" data-opt="office">
           <div class="field-group">
             <div class="section-mini-title">Format Didukung</div>
@@ -563,9 +731,7 @@
               <strong>Excel:</strong> .xlsx, .xls, .ods, .csv<br />
               <strong>PowerPoint:</strong> .pptx, .ppt, .odp
             </p>
-            <p class="field-help mt-12">
-              Anda dapat mengunggah beberapa dokumen Office sekaligus dan mengunduh seluruh PDF hasilnya sebagai satu file ZIP.
-            </p>
+            <p class="field-help mt-12">Bisa unggah banyak dokumen sekaligus lalu unduh semua PDF dalam 1 ZIP.</p>
           </div>
         </div>
 
@@ -576,10 +742,101 @@
     </main>
 
     <footer class="footer">
-      <span>Seluruh file diproses privat dan otomatis terhapus sesuai batas waktu TTL.</span>
+      <span>Kompress Studio Pro — Seluruh file disimpan privat dan otomatis terhapus sesuai TTL.</span>
     </footer>
   </div>
 
+  <!-- ==================== MODAL: AUTH (LOGIN / REGISTER) ==================== -->
+  <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="authModalTitle">Masuk ke Akun Anda</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="authModal">✕</button>
+      </div>
+      <div class="segmented field-group">
+        <button type="button" class="seg-btn active" data-auth-tab="login">Masuk</button>
+        <button type="button" class="seg-btn" data-auth-tab="register">Daftar Akun</button>
+      </div>
+      <div id="authAlert" class="alert hidden"></div>
+      <form id="authForm">
+        <div id="authNameWrap" class="field-group hidden">
+          <label for="authName" class="field-label">Nama Lengkap</label>
+          <input id="authName" type="text" class="text-input" placeholder="Budi Santoso" />
+        </div>
+        <div class="field-group">
+          <label for="authEmail" class="field-label">Email</label>
+          <input id="authEmail" type="email" class="text-input" required placeholder="nama@email.com" />
+        </div>
+        <div class="field-group">
+          <label for="authPassword" class="field-label">Password</label>
+          <input id="authPassword" type="password" class="text-input" required minlength="6" placeholder="Minimal 6 karakter" />
+        </div>
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block">Masuk</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PRICING & MIDTRANS UPGRADE ==================== -->
+  <div id="pricingModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pricingTitle">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 id="pricingTitle">Paket Langganan Kompress Studio Pro</h3>
+          <p class="muted-sm">Pembayaran otomatis via Midtrans (QRIS, Virtual Account Bank, GoPay/OVO/Dana, Kartu Kredit).</p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="pricingModal">✕</button>
+      </div>
+
+      <div id="pricingAlert" class="alert hidden"></div>
+      <div id="pricingGrid" class="pricing-grid"></div>
+
+      <div id="billingHistoryWrap" class="card-section hidden">
+        <h4>Riwayat Transaksi Saya</h4>
+        <div id="billingHistoryList" class="table-wrap"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: ADMIN PANEL ==================== -->
+  <div id="adminModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <div>
+          <h3 id="adminTitle">Admin Panel — Operasional &amp; Langganan</h3>
+          <p class="muted-sm">Kelola pengguna, aktifkan/perpanjang paket Pro, pantau transaksi Midtrans, dan atur harga paket.</p>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="adminModal">✕</button>
+      </div>
+
+      <div id="adminOverviewCards" class="kpi-grid"></div>
+
+      <div class="segmented seg-3 field-group">
+        <button type="button" class="seg-btn active" data-admin-tab="users">Pengguna</button>
+        <button type="button" class="seg-btn" data-admin-tab="transactions">Transaksi</button>
+        <button type="button" class="seg-btn" data-admin-tab="plans">Atur Paket &amp; Harga</button>
+      </div>
+
+      <div id="adminAlert" class="alert hidden"></div>
+
+      <div id="adminUsersPane">
+        <div class="input-combo field-group">
+          <input id="adminUserSearch" type="text" class="text-input" placeholder="Cari nama atau email pengguna..." />
+          <button id="adminSearchBtn" type="button" class="btn btn-secondary">Cari</button>
+        </div>
+        <div id="adminUsersTable" class="table-wrap"></div>
+      </div>
+
+      <div id="adminTransactionsPane" class="hidden">
+        <div id="adminTxTable" class="table-wrap"></div>
+      </div>
+
+      <div id="adminPlansPane" class="hidden">
+        <div id="adminPlansList" class="admin-plans-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/saas.js"></script>
   <script src="/app.js"></script>
   <script src="/pdf-studio.js"></script>
 </body>

@@ -24,6 +24,24 @@ services:
       R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
       R2_PREFIX: ${R2_PREFIX:-kompress}
       R2_DOWNLOAD_MODE: ${R2_DOWNLOAD_MODE:-presigned}
+      APP_DOMAIN: ${APP_DOMAIN:-}
+      APP_URL: ${APP_URL:-}
+      DB_DRIVER: ${DB_DRIVER:-auto}
+      DB_HOST: ${DB_HOST:-}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USER: ${DB_USER:-}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_NAME: ${DB_NAME:-kompress_saas}
+      JWT_SECRET: ${JWT_SECRET:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrator}
+      SAAS_ENFORCE_PLANS: ${SAAS_ENFORCE_PLANS:-true}
+      GUEST_DAILY_QUOTA: ${GUEST_DAILY_QUOTA:-3}
+      GUEST_MAX_FILE_MB: ${GUEST_MAX_FILE_MB:-10}
+      MIDTRANS_SERVER_KEY: ${MIDTRANS_SERVER_KEY:-}
+      MIDTRANS_CLIENT_KEY: ${MIDTRANS_CLIENT_KEY:-}
+      MIDTRANS_IS_PRODUCTION: ${MIDTRANS_IS_PRODUCTION:-false}
     ports:
       # Default hanya bind ke localhost VPS agar aman di belakang Nginx/Caddy
       # dan tidak bentrok dengan port 80/443 atau project Docker lainnya.

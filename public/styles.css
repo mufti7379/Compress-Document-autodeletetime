@@ -236,6 +236,441 @@ body {
   background: linear-gradient(135deg, #0284c7, #2563eb);
 }
 
+/* SaaS Topbar & Pro Badges */
+.pro-word {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  vertical-align: middle;
+  margin-left: 4px;
+}
+
+.topbar-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.account-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-pro {
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  border: none;
+  box-shadow: 0 4px 12px rgba(124, 58, 237, 0.25);
+}
+
+.btn-pro:hover {
+  opacity: 0.92;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.btn-link {
+  border: none;
+  background: none;
+  color: var(--danger);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.pro-mini {
+  font-size: 0.62rem;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #fff;
+  margin-left: 2px;
+}
+
+.tool-tab.active .pro-mini {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.pill-pro {
+  background: linear-gradient(135deg, #eef2ff, #f5f3ff);
+  color: #6d28d9;
+  border-color: #c4b5fd;
+}
+
+.seg-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* Visual Page Editor Grid */
+.visual-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 12px;
+}
+
+.visual-card {
+  border: 1.5px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: grab;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.visual-card:hover {
+  border-color: var(--primary);
+}
+
+.visual-card.dragging {
+  opacity: 0.45;
+  transform: scale(0.97);
+}
+
+.visual-thumb-wrap {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+
+.visual-thumb-wrap img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transition: transform 0.2s ease;
+}
+
+.visual-thumb-placeholder {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 8px;
+}
+
+.visual-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.visual-actions {
+  display: flex;
+  gap: 2px;
+}
+
+.visual-actions button {
+  border: 1px solid var(--border);
+  background: #fff;
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.visual-actions button:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* E-Signature Canvas & Placement Stage */
+.sig-canvas {
+  width: 100%;
+  height: 125px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 10px;
+  background: #fff;
+  cursor: crosshair;
+  touch-action: none;
+  display: block;
+}
+
+.sig-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.sig-colors {
+  display: flex;
+  gap: 8px;
+}
+
+.color-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.color-dot.active {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--primary);
+}
+
+.sign-stage {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  aspect-ratio: 210 / 297;
+  background: #fff;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  user-select: none;
+  cursor: crosshair;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+}
+
+.sign-page-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.sign-page-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+  font-weight: 600;
+  background: repeating-linear-gradient(0deg, #fff, #fff 26px, #f8fafc 27px);
+}
+
+.sign-overlay {
+  position: absolute;
+  border: 2px dashed var(--primary);
+  background: rgba(79, 70, 229, 0.06);
+  border-radius: 6px;
+  padding: 4px;
+  cursor: move;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.sign-overlay img {
+  width: 100%;
+  height: auto;
+  display: block;
+  pointer-events: none;
+}
+
+.sign-overlay-caption {
+  font-size: 0.68rem;
+  color: #334155;
+  margin-top: 2px;
+  white-space: nowrap;
+}
+
+/* OCR Preview */
+.ocr-preview {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.ocr-preview pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.79rem;
+  color: var(--text);
+}
+
+/* Modals, Pricing & Admin Panel */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 100;
+  overflow-y: auto;
+}
+
+.modal-card {
+  width: 100%;
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  padding: 22px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
+}
+
+.modal-sm { max-width: 420px; }
+.modal-lg { max-width: 860px; }
+.modal-xl { max-width: 1020px; }
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.modal-header h3 {
+  margin: 0;
+  font-size: 1.12rem;
+}
+
+.pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 14px;
+}
+
+.plan-card {
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  padding: 18px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-card.featured {
+  border-color: var(--primary);
+  background: linear-gradient(180deg, #eef2ff 0%, #ffffff 42%);
+  box-shadow: 0 10px 26px rgba(79, 70, 229, 0.12);
+}
+
+.plan-price {
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.plan-price span {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.plan-features {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.kpi-card {
+  padding: 13px 15px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.kpi-card span {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  display: block;
+}
+
+.kpi-card strong {
+  font-size: 1.25rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.81rem;
+}
+
+.data-table th,
+.data-table td {
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+
+.data-table th {
+  background: var(--surface-subtle);
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.admin-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.admin-plan-box {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 720px) {
+  .topbar-right {
+    align-items: flex-start;
+  }
+}
+
 /* Main Grid */
 .workspace {
   display: grid;

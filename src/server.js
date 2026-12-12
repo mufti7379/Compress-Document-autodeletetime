@@ -8,10 +8,17 @@ const archiver = require('archiver');
 
 const config = require('./config');
 const defaultStorage = require('./services/storage');
+const { defaultDb } = require('./db');
+const authService = require('./services/auth');
+const { createMidtransService } = require('./services/midtrans');
+const { createAuthMiddleware } = require('./middleware/auth');
 const { compressImage } = require('./services/imageCompressor');
-const { compressPdf, detectGhostscript } = require('./services/pdfCompressor');
+const { compressPdf } = require('./services/pdfCompressor');
 const { detectEngines } = require('./services/pdfTools');
 const { createPdfToolsRouter } = require('./routes/pdfTools');
+const { createAuthRouter } = require('./routes/auth');
+const { createBillingRouter } = require('./routes/billing');
+const { createAdminRouter } = require('./routes/admin');
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -45,10 +52,13 @@ function parseOptionalPositiveNumber(val) {
 }
 
 function createApp(options = {}) {
+  const cfg = options.config || config;
   const storage = options.storage || defaultStorage;
-  const app = express();
+  const db = options.db || defaultDb;
+  const midtrans = options.midtrans || createMidtransService(cfg);
+  const authMiddleware = createAuthMiddleware(db, cfg);
 
-  // Trust reverse proxy headers (Nginx / Caddy / Traefik on VPS)
+  const app = express();
   app.set('trust proxy', 1);
 
   app.use(
@@ -56,10 +66,25 @@ function createApp(options = {}) {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'"],
+          scriptSrc: [
+            "'self'",
+            'https://app.midtrans.com',
+            'https://app.sandbox.midtrans.com',
+          ],
           styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:', 'blob:'],
-          connectSrc: ["'self'"],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          frameSrc: [
+            "'self'",
+            'https://app.midtrans.com',
+            'https://app.sandbox.midtrans.com',
+          ],
+          connectSrc: [
+            "'self'",
+            'https://app.midtrans.com',
+            'https://app.sandbox.midtrans.com',
+            'https://api.midtrans.com',
+            'https://api.sandbox.midtrans.com',
+          ],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],
         },
@@ -68,195 +93,230 @@ function createApp(options = {}) {
   );
 
   app.use(cors());
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
+  app.use(authMiddleware.attachUser);
 
   const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-      fileSize: config.maxFileSizeBytes,
-      files: config.maxBatchFiles,
+      fileSize: cfg.maxFileSizeBytes,
+      files: cfg.maxBatchFiles,
     },
   });
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
   app.get('/api/health', async (_req, res) => {
-    const [engines, storageHealth] = await Promise.all([
+    const [engines, storageHealth, dbHealth] = await Promise.all([
       detectEngines(),
       storage.checkHealth(),
+      db.checkHealth(),
     ]);
-    res.status(storageHealth.ok ? 200 : 503).json({
-      status: storageHealth.ok ? 'ok' : 'degraded',
+    const allOk = Boolean(storageHealth.ok && dbHealth.ok);
+    res.status(allOk ? 200 : 503).json({
+      status: allOk ? 'ok' : 'degraded',
       ghostscript: engines.ghostscript,
       engines: {
         ghostscript: engines.ghostscript,
         pdftoppm: engines.pdftoppm,
         qpdf: engines.qpdf,
         libreoffice: engines.libreoffice,
+        tesseract: engines.tesseract,
       },
       storage: storageHealth,
+      database: dbHealth,
+      midtrans: {
+        configured: midtrans.isConfigured(),
+        isProduction: cfg.midtrans.isProduction,
+      },
       limits: {
-        maxFileSizeMB: config.maxFileSizeMB,
-        maxBatchFiles: config.maxBatchFiles,
-        cleanupTtlMinutes: config.cleanupTtlMinutes,
+        maxFileSizeMB: cfg.maxFileSizeMB,
+        maxBatchFiles: cfg.maxBatchFiles,
+        cleanupTtlMinutes: cfg.cleanupTtlMinutes,
       },
     });
   });
 
-  app.use('/api/pdf', createPdfToolsRouter({ storage, upload, config }));
+  // SaaS Auth, Billing (Midtrans) & Admin Routes
+  app.use('/api/auth', createAuthRouter({ db, config: cfg }));
+  app.use('/api/billing', createBillingRouter({ db, midtrans, authMiddleware }));
+  app.use('/api/admin', createAdminRouter({ db, authMiddleware }));
 
-  app.post('/api/compress', upload.array('files', config.maxBatchFiles), async (req, res) => {
-    try {
-      const files = req.files || [];
-      if (files.length === 0) {
-        return res.status(400).json({ error: 'Tidak ada file yang diunggah.' });
-      }
+  // Nitro PDF Suite Routes
+  app.use(
+    '/api/pdf',
+    createPdfToolsRouter({ storage, upload, config: cfg, db, authMiddleware })
+  );
 
-      const compressOptions = {
-        preset: ['extreme', 'balanced', 'high', 'custom'].includes(req.body.preset)
-          ? req.body.preset
-          : 'balanced',
-        quality: parseOptionalPositiveNumber(req.body.quality),
-        targetSizeKB: parseOptionalPositiveNumber(req.body.targetSizeKB),
-        imageFormat: ['keep', 'jpeg', 'jpg', 'png', 'webp'].includes(req.body.imageFormat)
-          ? req.body.imageFormat
-          : 'keep',
-        maxWidth: parseOptionalPositiveNumber(req.body.maxWidth),
-        maxHeight: parseOptionalPositiveNumber(req.body.maxHeight),
-        stripMetadata: req.body.stripMetadata !== 'false',
-      };
-
-      const job = await storage.createJob();
-      const usedOutputNames = new Set();
-      const results = [];
-
-      let totalOriginalBytes = 0;
-      let totalCompressedBytes = 0;
-      let succeeded = 0;
-      let failed = 0;
-
-      for (const file of files) {
-        const fileId = crypto.randomUUID().slice(0, 12);
-        const kind = classifyFile(file);
-        const originalSize = file.buffer.length;
-        totalOriginalBytes += originalSize;
-
-        if (!kind) {
-          failed += 1;
-          results.push({
-            id: fileId,
-            originalName: file.originalname,
-            type: 'unknown',
-            originalSize,
-            error: 'Format file tidak didukung. Gunakan JPG, PNG, WebP, atau PDF.',
-          });
-          continue;
+  // Batch Image & PDF Compression Route
+  app.post(
+    '/api/compress',
+    authMiddleware.enforcePlan({ tool: 'compress', proOnly: false }),
+    upload.array('files', cfg.maxBatchFiles),
+    async (req, res) => {
+      try {
+        const files = req.files || [];
+        if (files.length === 0) {
+          return res.status(400).json({ error: 'Tidak ada file yang diunggah.' });
         }
+        if (!authMiddleware.validateUploadLimits(req, res)) return;
 
-        try {
-          const compressed =
-            kind === 'image'
-              ? await compressImage(file.buffer, compressOptions)
-              : await compressPdf(file.buffer, compressOptions);
+        const compressOptions = {
+          preset: ['extreme', 'balanced', 'high', 'custom'].includes(req.body.preset)
+            ? req.body.preset
+            : 'balanced',
+          quality: parseOptionalPositiveNumber(req.body.quality),
+          targetSizeKB: parseOptionalPositiveNumber(req.body.targetSizeKB),
+          imageFormat: ['keep', 'jpeg', 'jpg', 'png', 'webp'].includes(req.body.imageFormat)
+            ? req.body.imageFormat
+            : 'keep',
+          maxWidth: parseOptionalPositiveNumber(req.body.maxWidth),
+          maxHeight: parseOptionalPositiveNumber(req.body.maxHeight),
+          stripMetadata: req.body.stripMetadata !== 'false',
+        };
 
-          const baseName = storage.sanitizeBaseName(file.originalname);
-          let outputName = `${baseName}-compressed${compressed.extension}`;
-          let suffix = 2;
-          while (usedOutputNames.has(outputName.toLowerCase())) {
-            outputName = `${baseName}-compressed-${suffix}${compressed.extension}`;
-            suffix += 1;
+        const job = await storage.createJob();
+        const usedOutputNames = new Set();
+        const results = [];
+
+        let totalOriginalBytes = 0;
+        let totalCompressedBytes = 0;
+        let succeeded = 0;
+        let failed = 0;
+
+        for (const file of files) {
+          const fileId = crypto.randomUUID().slice(0, 12);
+          const kind = classifyFile(file);
+          const originalSize = file.buffer.length;
+          totalOriginalBytes += originalSize;
+
+          if (!kind) {
+            failed += 1;
+            results.push({
+              id: fileId,
+              originalName: file.originalname,
+              type: 'unknown',
+              originalSize,
+              error: 'Format file tidak didukung. Gunakan JPG, PNG, WebP, atau PDF.',
+            });
+            continue;
           }
-          usedOutputNames.add(outputName.toLowerCase());
 
-          const storedFilename = `${fileId}${compressed.extension}`;
-          await storage.putOutputFile(job.jobId, storedFilename, compressed.buffer, {
-            contentType: compressed.mimeType,
-            originalName: outputName,
-          });
-
-          const compressedSize = compressed.buffer.length;
-          totalCompressedBytes += compressedSize;
-          succeeded += 1;
-
-          const savedBytes = originalSize - compressedSize;
-          const savedPercent =
-            originalSize > 0 ? Number(((savedBytes / originalSize) * 100).toFixed(1)) : 0;
-
-          results.push({
-            id: fileId,
-            originalName: file.originalname,
-            outputName,
-            storedFilename,
-            mimeType: compressed.mimeType,
-            type: kind,
-            originalSize,
-            compressedSize,
-            savedBytes,
-            savedPercent,
-            targetMet: compressed.targetMet,
-            keptOriginal: compressed.keptOriginal,
-            engine: compressed.engine,
-            note: compressed.note || null,
-            dimensions:
+          try {
+            const compressed =
               kind === 'image'
-                ? {
-                    originalWidth: compressed.originalWidth,
-                    originalHeight: compressed.originalHeight,
-                    width: compressed.width,
-                    height: compressed.height,
-                  }
-                : null,
-            pageCount: kind === 'pdf' ? compressed.pageCount : null,
-            downloadUrl: `/api/download/${job.jobId}/${fileId}`,
-          });
-        } catch (err) {
-          failed += 1;
-          results.push({
-            id: fileId,
-            originalName: file.originalname,
-            type: kind,
-            originalSize,
-            error: `Gagal mengompresi file: ${err.message || 'Kesalahan tidak diketahui'}`,
-          });
+                ? await compressImage(file.buffer, compressOptions)
+                : await compressPdf(file.buffer, compressOptions);
+
+            const baseName = storage.sanitizeBaseName(file.originalname);
+            let outputName = `${baseName}-compressed${compressed.extension}`;
+            let suffix = 2;
+            while (usedOutputNames.has(outputName.toLowerCase())) {
+              outputName = `${baseName}-compressed-${suffix}${compressed.extension}`;
+              suffix += 1;
+            }
+            usedOutputNames.add(outputName.toLowerCase());
+
+            const storedFilename = `${fileId}${compressed.extension}`;
+            await storage.putOutputFile(job.jobId, storedFilename, compressed.buffer, {
+              contentType: compressed.mimeType,
+              originalName: outputName,
+            });
+
+            const compressedSize = compressed.buffer.length;
+            totalCompressedBytes += compressedSize;
+            succeeded += 1;
+
+            const savedBytes = originalSize - compressedSize;
+            const savedPercent =
+              originalSize > 0 ? Number(((savedBytes / originalSize) * 100).toFixed(1)) : 0;
+
+            results.push({
+              id: fileId,
+              originalName: file.originalname,
+              outputName,
+              storedFilename,
+              mimeType: compressed.mimeType,
+              type: kind,
+              originalSize,
+              compressedSize,
+              savedBytes,
+              savedPercent,
+              targetMet: compressed.targetMet,
+              keptOriginal: compressed.keptOriginal,
+              engine: compressed.engine,
+              note: compressed.note || null,
+              dimensions:
+                kind === 'image'
+                  ? {
+                      originalWidth: compressed.originalWidth,
+                      originalHeight: compressed.originalHeight,
+                      width: compressed.width,
+                      height: compressed.height,
+                    }
+                  : null,
+              pageCount: kind === 'pdf' ? compressed.pageCount : null,
+              downloadUrl: `/api/download/${job.jobId}/${fileId}`,
+            });
+          } catch (err) {
+            failed += 1;
+            results.push({
+              id: fileId,
+              originalName: file.originalname,
+              type: kind,
+              originalSize,
+              error: `Gagal mengompresi file: ${err.message || 'Kesalahan tidak diketahui'}`,
+            });
+          }
         }
+
+        const meta = {
+          jobId: job.jobId,
+          createdAt: job.createdAt,
+          expiresAt: job.expiresAt,
+          files: results,
+        };
+        await storage.saveJobMeta(job.jobId, meta);
+
+        await db
+          .recordUsage({
+            userId: req.user ? req.user.id : null,
+            clientIp: req.clientIp || '',
+            tool: 'compress',
+            fileCount: files.length,
+            totalBytes: totalOriginalBytes,
+          })
+          .catch(() => {});
+
+        const totalSavedBytes = totalOriginalBytes - totalCompressedBytes;
+        const totalSavedPercent =
+          totalOriginalBytes > 0
+            ? Number(((totalSavedBytes / totalOriginalBytes) * 100).toFixed(1))
+            : 0;
+
+        return res.json({
+          jobId: job.jobId,
+          expiresAt: job.expiresAt,
+          storage: storage.getInfo(),
+          zipDownloadUrl: succeeded > 0 ? `/api/download-zip/${job.jobId}` : null,
+          summary: {
+            count: files.length,
+            succeeded,
+            failed,
+            totalOriginalBytes,
+            totalCompressedBytes,
+            savedBytes: totalSavedBytes,
+            savedPercent: totalSavedPercent,
+          },
+          files: results.map(({ storedFilename, ...publicItem }) => publicItem),
+        });
+      } catch (err) {
+        return res.status(500).json({
+          error: err.message || 'Terjadi kesalahan pada server saat memproses file.',
+        });
       }
-
-      const meta = {
-        jobId: job.jobId,
-        createdAt: job.createdAt,
-        expiresAt: job.expiresAt,
-        files: results,
-      };
-      await storage.saveJobMeta(job.jobId, meta);
-
-      const totalSavedBytes = totalOriginalBytes - totalCompressedBytes;
-      const totalSavedPercent =
-        totalOriginalBytes > 0
-          ? Number(((totalSavedBytes / totalOriginalBytes) * 100).toFixed(1))
-          : 0;
-
-      return res.json({
-        jobId: job.jobId,
-        expiresAt: job.expiresAt,
-        storage: storage.getInfo(),
-        zipDownloadUrl: succeeded > 0 ? `/api/download-zip/${job.jobId}` : null,
-        summary: {
-          count: files.length,
-          succeeded,
-          failed,
-          totalOriginalBytes,
-          totalCompressedBytes,
-          savedBytes: totalSavedBytes,
-          savedPercent: totalSavedPercent,
-        },
-        files: results.map(({ storedFilename, ...publicItem }) => publicItem),
-      });
-    } catch (err) {
-      return res.status(500).json({
-        error: err.message || 'Terjadi kesalahan pada server saat memproses file.',
-      });
     }
-  });
+  );
 
   app.get('/api/download/:jobId/:fileId', async (req, res) => {
     try {
@@ -313,7 +373,7 @@ function createApp(options = {}) {
       if (validFiles.length === 0) {
         return res
           .status(404)
-          .json({ error: 'Tidak ada file berhasil dikompresi untuk diunduh.' });
+          .json({ error: 'Tidak ada file berhasil diproses untuk diunduh.' });
       }
 
       const streams = [];
@@ -325,7 +385,7 @@ function createApp(options = {}) {
       }
 
       if (streams.length === 0) {
-        return res.status(404).json({ error: 'File hasil kompresi sudah kedaluwarsa.' });
+        return res.status(404).json({ error: 'File hasil sudah kedaluwarsa.' });
       }
 
       const zipName = `kompress-batch-${jobId.slice(0, 8)}.zip`;
@@ -359,17 +419,16 @@ function createApp(options = {}) {
     res.json({ deleted: true });
   });
 
-  // Error handler for Multer & unexpected errors
   app.use((err, _req, res, _next) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({
-          error: `Ukuran file melebihi batas maksimal ${config.maxFileSizeMB} MB per file.`,
+          error: `Ukuran file melebihi batas maksimal ${cfg.maxFileSizeMB} MB per file.`,
         });
       }
       if (err.code === 'LIMIT_FILE_COUNT') {
         return res.status(400).json({
-          error: `Maksimal ${config.maxBatchFiles} file dalam satu kali kompresi.`,
+          error: `Maksimal ${cfg.maxBatchFiles} file dalam satu kali proses.`,
         });
       }
       return res.status(400).json({ error: `Kesalahan unggah: ${err.message}` });
@@ -381,30 +440,47 @@ function createApp(options = {}) {
 }
 
 if (require.main === module) {
-  const app = createApp();
-  defaultStorage.cleanupExpiredJobs();
-  defaultStorage.startCleanupScheduler();
+  (async () => {
+    try {
+      await defaultDb.init();
+      await authService.ensureSeedAdmin(defaultDb, config);
+    } catch (err) {
+      console.error('[Kompress] Peringatan inisialisasi database:', err.message);
+    }
 
-  const server = app.listen(config.port, '0.0.0.0', async () => {
-    const [gs, storageHealth] = await Promise.all([
-      detectGhostscript(),
-      defaultStorage.checkHealth(true),
-    ]);
-    const storageLabel =
-      storageHealth.driver === 'r2'
-        ? `Cloudflare R2 (bucket: ${storageHealth.bucket}, status: ${storageHealth.ok ? 'OK' : 'ERROR - ' + storageHealth.error})`
-        : 'Lokal';
-    console.log(
-      `[Kompress] Server aktif di http://0.0.0.0:${config.port} | Ghostscript: ${gs ? 'aktif (' + gs + ')' : 'fallback pdf-lib'} | Storage: ${storageLabel}`
-    );
-  });
+    const app = createApp();
+    defaultStorage.cleanupExpiredJobs();
+    defaultStorage.startCleanupScheduler();
 
-  const shutdown = () => {
-    console.log('[Kompress] Menutup server...');
-    server.close(() => process.exit(0));
-  };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+    const server = app.listen(config.port, '0.0.0.0', async () => {
+      const [engines, storageHealth, dbHealth] = await Promise.all([
+        detectEngines(),
+        defaultStorage.checkHealth(true),
+        defaultDb.checkHealth(),
+      ]);
+      const storageLabel =
+        storageHealth.driver === 'r2'
+          ? `Cloudflare R2 (bucket: ${storageHealth.bucket}, status: ${storageHealth.ok ? 'OK' : 'ERROR - ' + storageHealth.error})`
+          : 'Lokal';
+      const dbLabel =
+        dbHealth.driver === 'mysql'
+          ? `MySQL (${dbHealth.host}/${dbHealth.database}, status: ${dbHealth.ok ? 'OK' : 'ERROR - ' + dbHealth.error})`
+          : 'Memory (dev)';
+      console.log(
+        `[Kompress Studio] Aktif di http://0.0.0.0:${config.port} | Engines: GS=${engines.ghostscript} PDF=${engines.pdftoppm} QPDF=${engines.qpdf} LO=${engines.libreoffice} OCR=${engines.tesseract} | Storage: ${storageLabel} | DB: ${dbLabel}`
+      );
+    });
+
+    const shutdown = () => {
+      console.log('[Kompress] Menutup server...');
+      server.close(async () => {
+        await defaultDb.close().catch(() => {});
+        process.exit(0);
+      });
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
+  })();
 }
 
 module.exports = { createApp };

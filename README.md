@@ -9,13 +9,64 @@ Aplikasi web modern untuk mengompresi **gambar (JPG, PNG, WebP, AVIF)** dan **do
 - **Kompresi PDF (`Ghostscript`)** — Kompresi PDF mendalam berbasis Ghostscript (`/screen`, `/ebook`, `/printer` + downsampling DPI & kualitas JPEG).
 - **Target Ukuran Maksimal** — Atur target seperti `< 500 KB` atau `< 1 MB`; sistem otomatis mencari kualitas & skala terbaik agar hasil berada di bawah target.
 
-### PDF Studio Lengkap (Ala Nitro PDF)
+### PDF Studio Lengkap (Ala Nitro PDF Pro)
 - **Gabung PDF (Merge)** — Gabungkan banyak dokumen PDF dengan pengatur urutan ↑ / ↓.
 - **Kelola Halaman PDF** — Ekstrak rentang halaman (`1-3, 5`), pisah tiap halaman menjadi arsip ZIP, hapus halaman tertentu, dan putar halaman (90°/180°/270°).
+- **Editor Visual Halaman PDF `[PRO]`** — Preview thumbnail tiap halaman, drag & drop urutan, putar 90°, dan hapus halaman langsung.
+- **Tanda Tangan Digital (E-Signature) `[PRO]`** — Gambar tanda tangan di canvas, ketik nama bergaya tulisan tangan, atau upload PNG, posisikan langsung pada preview halaman PDF, lalu simpan permanen.
 - **Konversi Gambar ↔ PDF** — Gabungkan banyak gambar (JPG/PNG/WebP) menjadi PDF (A4/Letter/Fit) serta ubah halaman PDF menjadi gambar JPG/PNG (`pdftoppm` / Ghostscript).
 - **Watermark & Nomor Halaman** — Tambahkan watermark teks transparan/miring dan penomoran halaman otomatis.
-- **Kunci & Buka Password PDF** — Enkripsi PDF AES-256 dengan kontrol izin cetak/salin serta buka kunci password PDF (`qpdf`).
-- **Office → PDF** — Konversi batch Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), ODT, RTF, dan CSV ke PDF via LibreOffice headless.
+- **PDF → Word (DOCX) `[PRO]`** — Ubah file PDF menjadi `.docx` via LibreOffice.
+- **OCR Scan (Indonesia + Inggris) `[PRO]`** — Pindai PDF hasil scan menjadi **Searchable PDF** + file teks `.txt` menggunakan Tesseract OCR (`ind+eng`).
+- **Kunci & Buka Password PDF `[PRO]`** — Enkripsi PDF AES-256 dengan kontrol izin cetak/salin serta buka kunci password PDF (`qpdf`).
+- **Office → PDF `[PRO]`** — Konversi batch Word (`.docx`, `.doc`), Excel (`.xlsx`, `.xls`), PowerPoint (`.pptx`, `.ppt`), ODT, RTF, dan CSV ke PDF via LibreOffice headless.
+
+### Sistem Langganan SaaS (MySQL 8.4 + Midtrans + Admin Panel)
+- **Akun User & Pembatasan Kuota**: Tamu/Gratis memiliki kuota harian & batas ukuran file tertentu, sedangkan pelanggan **Pro** mendapat kuota tinggi & membuka seluruh fitur Nitro PDF Pro.
+- **Midtrans Snap & Webhook SHA-512**: Pembayaran otomatis via QRIS, Virtual Account Bank, E-Wallet (GoPay/OVO/Dana), & Kartu Kredit.
+- **Admin Dashboard**: Kelola user, aktifkan/perpanjang paket Pro manual, pantau pendapatan & transaksi Midtrans, serta ubah harga/kuota paket secara langsung.
+
+---
+
+## Setup Database MySQL 8.4 (Menggunakan Container MySQL VPS yang Ada)
+
+Buat database & user khusus di container MySQL 8.4 VPS Anda (misal container `bsip_data` di network `etos_internal`):
+
+```bash
+docker exec -i bsip_data mysql -u root -p <<'SQL'
+CREATE DATABASE IF NOT EXISTS kompress_saas CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'kompress_user'@'%' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+GRANT ALL PRIVILEGES ON kompress_saas.* TO 'kompress_user'@'%';
+FLUSH PRIVILEGES;
+SQL
+```
+
+Lalu isi di `.env`:
+```env
+DB_DRIVER=mysql
+DB_HOST=bsip_data
+DB_PORT=3306
+DB_USER=kompress_user
+DB_PASSWORD=GANTI_PASSWORD_KUAT
+DB_NAME=kompress_saas
+DB_NETWORK=etos_internal
+```
+*(Tabel `plans`, `users`, `transactions`, `usage_logs`, paket default, serta akun admin awal dari `ADMIN_EMAIL` / `ADMIN_PASSWORD` dibuat otomatis saat container pertama kali berjalan.)*
+
+## Setup Payment Gateway Midtrans
+
+1. Masuk ke **Midtrans Dashboard** (Sandbox untuk tes atau Production untuk live).
+2. Buka **Settings → Access Keys**, salin **Server Key** dan **Client Key** ke `.env`:
+   ```env
+   MIDTRANS_IS_PRODUCTION=false
+   MIDTRANS_SERVER_KEY=SB-Mid-server-...
+   MIDTRANS_CLIENT_KEY=SB-Mid-client-...
+   ```
+3. Buka **Settings → Configuration → Payment Notification URL**, isi:
+   ```text
+   https://compress.mufutirf.my.id/api/billing/midtrans-webhook
+   ```
+   Setelah pembayaran lunas (`settlement`), Midtrans akan memanggil webhook tersebut dan paket **Pro** user langsung aktif otomatis.
 
 ### Infrastruktur & Privasi
 - **Batch Upload & Unduh ZIP** — Campur banyak file sekaligus, unduh per file atau satu file `.zip`.

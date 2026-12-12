@@ -11,6 +11,7 @@
       dropHint: 'atau <span class="link-text">pilih file PDF</span> — bisa atur urutan sebelum digabung',
       runLabel: (n) => `Gabungkan ${n} PDF`,
       minFiles: 2,
+      proOnly: false,
       engineKey: null,
     },
     organize: {
@@ -24,6 +25,35 @@
       dropHint: 'atau <span class="link-text">pilih file PDF</span> — jumlah halaman otomatis terdeteksi',
       runLabel: () => 'Proses Halaman PDF',
       minFiles: 1,
+      proOnly: false,
+      engineKey: null,
+    },
+    visual: {
+      title: 'Editor Visual Halaman PDF',
+      desc: 'Lihat preview tiap halaman, drag & drop untuk ubah urutan, putar 90°, atau hapus halaman langsung.',
+      settingsTitle: 'Editor Visual',
+      accept: '.pdf,application/pdf',
+      multiple: false,
+      reorderable: false,
+      dropHeading: 'Tarik & Lepas 1 File PDF untuk Diedit Secara Visual',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> — thumbnail halaman akan dimuat otomatis',
+      runLabel: () => 'Simpan PDF Baru',
+      minFiles: 1,
+      proOnly: true,
+      engineKey: null,
+    },
+    sign: {
+      title: 'Tanda Tangan Digital (E-Signature)',
+      desc: 'Buat tanda tangan (gambar / ketik / upload), posisikan langsung di halaman PDF, lalu simpan.',
+      settingsTitle: 'Buat & Atur Tanda Tangan',
+      accept: '.pdf,application/pdf',
+      multiple: false,
+      reorderable: false,
+      dropHeading: 'Tarik & Lepas 1 Dokumen PDF untuk Ditandatangani',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> — lalu klik/seret posisi tanda tangan',
+      runLabel: () => 'Stempel Tanda Tangan ke PDF',
+      minFiles: 1,
+      proOnly: true,
       engineKey: null,
     },
     imgpdf: {
@@ -37,6 +67,7 @@
       dropHint: 'atau <span class="link-text">pilih beberapa gambar</span> untuk dijadikan 1 PDF',
       runLabel: (n) => `Buat PDF dari ${n} Gambar`,
       minFiles: 1,
+      proOnly: false,
       engineKey: null,
     },
     annotate: {
@@ -50,7 +81,36 @@
       dropHint: 'atau <span class="link-text">pilih file PDF</span> untuk diberi watermark / nomor halaman',
       runLabel: () => 'Terapkan ke PDF',
       minFiles: 1,
+      proOnly: false,
       engineKey: null,
+    },
+    pdf2word: {
+      title: 'Konversi PDF ke Word (DOCX)',
+      desc: 'Ubah file PDF menjadi dokumen Microsoft Word (.docx) yang dapat diedit ulang.',
+      settingsTitle: 'PDF → Word (.docx)',
+      accept: '.pdf,application/pdf',
+      multiple: false,
+      reorderable: false,
+      dropHeading: 'Tarik & Lepas 1 Dokumen PDF',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> untuk dikonversi ke DOCX',
+      runLabel: () => 'Konversi ke Word (.docx)',
+      minFiles: 1,
+      proOnly: true,
+      engineKey: 'libreoffice',
+    },
+    ocr: {
+      title: 'OCR Scan PDF (Indonesia & Inggris)',
+      desc: 'Kenali teks dari PDF hasil scan gambar menjadi Searchable PDF + file teks (.txt).',
+      settingsTitle: 'Pengaturan OCR',
+      accept: '.pdf,application/pdf',
+      multiple: false,
+      reorderable: false,
+      dropHeading: 'Tarik & Lepas 1 PDF Hasil Scan',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> untuk dipindai teksnya (OCR)',
+      runLabel: () => 'Jalankan OCR Sekarang',
+      minFiles: 1,
+      proOnly: true,
+      engineKey: 'tesseract',
     },
     security: {
       title: 'Kunci & Buka Password PDF',
@@ -63,6 +123,7 @@
       dropHint: 'atau <span class="link-text">pilih file PDF</span> untuk dikunci atau dibuka passwordnya',
       runLabel: () => 'Kunci PDF dengan Password',
       minFiles: 1,
+      proOnly: true,
       engineKey: 'qpdf',
     },
     office: {
@@ -76,6 +137,7 @@
       dropHint: 'atau <span class="link-text">pilih satu atau banyak dokumen</span> sekaligus',
       runLabel: (n) => `Konversi ${n} Dokumen ke PDF`,
       minFiles: 1,
+      proOnly: true,
       engineKey: 'libreoffice',
     },
   };
@@ -88,6 +150,21 @@
     secDir: 'protect',
     inspectedInfo: null,
     busy: false,
+
+    // Visual page editor state
+    visualOriginalPages: [],
+    visualPages: [],
+    dragIndex: null,
+
+    // E-Signature state
+    sigMode: 'draw',
+    sigInk: '#0f172a',
+    sigDataUrl: null,
+    sigPages: [],
+    sigCurrentPageIdx: 0,
+    sigXRatio: 0.58,
+    sigYRatio: 0.76,
+    sigWidthRatio: 0.24,
   };
 
   const els = {
@@ -96,6 +173,7 @@
     pdfStudioWorkspace: document.getElementById('pdfStudioWorkspace'),
     title: document.getElementById('studioTitle'),
     desc: document.getElementById('studioDesc'),
+    proTag: document.getElementById('studioProTag'),
     engineTag: document.getElementById('studioEngineTag'),
     dropzone: document.getElementById('studioDropzone'),
     fileInput: document.getElementById('studioFileInput'),
@@ -108,6 +186,37 @@
     queueList: document.getElementById('studioQueueList'),
     addMoreBtn: document.getElementById('studioAddMoreBtn'),
     clearBtn: document.getElementById('studioClearBtn'),
+
+    visualEditorSection: document.getElementById('visualEditorSection'),
+    visualPageCount: document.getElementById('visualPageCount'),
+    visualGrid: document.getElementById('visualGrid'),
+    visualRestoreBtn: document.getElementById('visualRestoreBtn'),
+
+    signStageSection: document.getElementById('signStageSection'),
+    signPrevPage: document.getElementById('signPrevPage'),
+    signNextPage: document.getElementById('signNextPage'),
+    signPageLabel: document.getElementById('signPageLabel'),
+    signPageStage: document.getElementById('signPageStage'),
+    signPageImg: document.getElementById('signPageImg'),
+    signPageFallback: document.getElementById('signPageFallback'),
+    signOverlayBox: document.getElementById('signOverlayBox'),
+    signOverlayImg: document.getElementById('signOverlayImg'),
+    signOverlayCaption: document.getElementById('signOverlayCaption'),
+
+    sigModeBtns: document.querySelectorAll('[data-sig-mode]'),
+    sigDrawWrap: document.getElementById('sigDrawWrap'),
+    sigTypeWrap: document.getElementById('sigTypeWrap'),
+    sigUploadWrap: document.getElementById('sigUploadWrap'),
+    sigCanvas: document.getElementById('sigCanvas'),
+    sigColorDots: document.querySelectorAll('.color-dot'),
+    sigClearBtn: document.getElementById('sigClearBtn'),
+    sigTypeInput: document.getElementById('sigTypeInput'),
+    sigUploadInput: document.getElementById('sigUploadInput'),
+    sigWidthSlider: document.getElementById('sigWidthSlider'),
+    sigWidthVal: document.getElementById('sigWidthVal'),
+    sigCaptionInput: document.getElementById('sigCaptionInput'),
+    sigAllPages: document.getElementById('sigAllPages'),
+
     progress: document.getElementById('studioProgress'),
     progressTitle: document.getElementById('studioProgressTitle'),
     progressBar: document.getElementById('studioProgressBar'),
@@ -116,12 +225,14 @@
     zipBtn: document.getElementById('studioZipBtn'),
     resetBtn: document.getElementById('studioResetBtn'),
     resultsList: document.getElementById('studioResultsList'),
+    ocrPreviewBox: document.getElementById('ocrPreviewBox'),
+    ocrPreviewText: document.getElementById('ocrPreviewText'),
+    copyOcrBtn: document.getElementById('copyOcrBtn'),
     expiryNote: document.getElementById('studioExpiryNote'),
     settingsTitle: document.getElementById('studioSettingsTitle'),
     optPanels: document.querySelectorAll('.studio-opt'),
     runBtn: document.getElementById('studioRunBtn'),
 
-    // Tool inputs
     mergeOutputName: document.getElementById('mergeOutputName'),
     orgModeBtns: document.querySelectorAll('.org-mode-btn'),
     orgPagesInput: document.getElementById('orgPagesInput'),
@@ -151,6 +262,10 @@
     pnStart: document.getElementById('pnStart'),
     annPages: document.getElementById('annPages'),
 
+    ocrLang: document.getElementById('ocrLang'),
+    ocrDpi: document.getElementById('ocrDpi'),
+    ocrPages: document.getElementById('ocrPages'),
+
     secDirBtns: document.querySelectorAll('[data-sec-dir]'),
     protectOpts: document.getElementById('protectOpts'),
     unlockOpts: document.getElementById('unlockOpts'),
@@ -164,7 +279,7 @@
   function getContext() {
     return (
       window.KompressContext || {
-        limits: { maxFileSizeMB: 50, maxBatchFiles: 20, cleanupTtlMinutes: 30 },
+        limits: { maxFileSizeMB: 100, maxBatchFiles: 20, cleanupTtlMinutes: 30 },
         storageDriver: 'local',
         engines: {},
       }
@@ -198,6 +313,7 @@
       base.dropHeading = 'Tarik & Lepas 1 File PDF';
       base.dropHint = 'atau <span class="link-text">pilih file PDF</span> untuk diubah menjadi gambar JPG/PNG';
       base.runLabel = () => 'Konversi PDF ke Gambar';
+      base.proOnly = true;
       base.engineKey = 'pdftoppm';
     }
     if (studio.activeTool === 'security' && studio.secDir === 'unlock') {
@@ -211,6 +327,8 @@
     const meta = getEffectiveMeta();
     const engines = getContext().engines || {};
 
+    els.proTag.classList.toggle('hidden', !meta.proOnly);
+
     if (!meta.engineKey) {
       els.engineTag.classList.add('hidden');
       return;
@@ -222,13 +340,14 @@
     }
 
     const names = {
-      pdftoppm: 'Engine: Poppler / GS',
-      qpdf: 'Engine: QPDF AES-256',
-      libreoffice: 'Engine: LibreOffice Headless',
+      pdftoppm: 'Poppler / GS',
+      qpdf: 'QPDF AES-256',
+      libreoffice: 'LibreOffice',
+      tesseract: 'Tesseract OCR',
     };
     els.engineTag.textContent = ok
-      ? `${names[meta.engineKey]} Aktif`
-      : `${names[meta.engineKey]} (Aktif di Docker)`;
+      ? `Engine: ${names[meta.engineKey]} Aktif`
+      : `Engine: ${names[meta.engineKey]} (Aktif di Docker)`;
     els.engineTag.className = `pill ${ok ? 'pill-success' : 'pill-warning'}`;
     els.engineTag.classList.remove('hidden');
   }
@@ -239,6 +358,12 @@
     }
     studio.files = [];
     studio.inspectedInfo = null;
+    studio.visualOriginalPages = [];
+    studio.visualPages = [];
+    studio.sigPages = [];
+    studio.sigCurrentPageIdx = 0;
+    els.visualEditorSection.classList.add('hidden');
+    els.signStageSection.classList.add('hidden');
     renderQueue();
   }
 
@@ -255,6 +380,7 @@
     els.compressWorkspace.classList.add('hidden');
     els.pdfStudioWorkspace.classList.remove('hidden');
     els.resultsSection.classList.add('hidden');
+    els.ocrPreviewBox.classList.add('hidden');
     clearAlert();
     clearFiles();
 
@@ -287,10 +413,319 @@
         renderQueue();
       }
     } catch {
-      // Ignore inspection errors
+      // Ignore
     }
   }
 
+  async function loadThumbnailsForTool(file, mode) {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('dpi', mode === 'sign' ? '90' : '60');
+    fd.append('maxPages', '30');
+    try {
+      const res = await fetch('/api/pdf/thumbnails', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        showAlert(data.error || 'Gagal memuat preview halaman PDF.');
+        return;
+      }
+      if (mode === 'visual') {
+        studio.visualOriginalPages = data.pages.map((p) => ({ ...p, extraRotate: 0 }));
+        studio.visualPages = data.pages.map((p) => ({ ...p, extraRotate: 0 }));
+        renderVisualGrid();
+      } else if (mode === 'sign') {
+        studio.sigPages = data.pages || [];
+        studio.sigCurrentPageIdx = 0;
+        renderSignStage();
+      }
+    } catch {
+      showAlert('Gagal memuat thumbnail halaman PDF.');
+    }
+  }
+
+  function renderVisualGrid() {
+    els.visualEditorSection.classList.toggle('hidden', studio.visualPages.length === 0);
+    els.visualPageCount.textContent = String(studio.visualPages.length);
+    els.visualGrid.innerHTML = '';
+
+    studio.visualPages.forEach((p, idx) => {
+      const card = document.createElement('div');
+      card.className = 'visual-card';
+      card.draggable = true;
+
+      card.addEventListener('dragstart', () => {
+        studio.dragIndex = idx;
+        card.classList.add('dragging');
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+      });
+      card.addEventListener('dragover', (e) => e.preventDefault());
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        if (studio.dragIndex === null || studio.dragIndex === idx) return;
+        const [moved] = studio.visualPages.splice(studio.dragIndex, 1);
+        studio.visualPages.splice(idx, 0, moved);
+        studio.dragIndex = null;
+        renderVisualGrid();
+      });
+
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'visual-thumb-wrap';
+      if (p.thumbnailDataUrl) {
+        const img = document.createElement('img');
+        img.src = p.thumbnailDataUrl;
+        img.alt = `Halaman ${p.pageNumber}`;
+        img.style.transform = `rotate(${p.extraRotate}deg)`;
+        thumbWrap.appendChild(img);
+      } else {
+        const ph = document.createElement('div');
+        ph.className = 'visual-thumb-placeholder';
+        ph.style.transform = `rotate(${p.extraRotate}deg)`;
+        ph.innerHTML = `Hal. ${p.pageNumber}<br/><span class="muted-sm">${p.width}×${p.height}</span>`;
+        thumbWrap.appendChild(ph);
+      }
+
+      const footer = document.createElement('div');
+      footer.className = 'visual-card-footer';
+      const label = document.createElement('span');
+      label.textContent = `#${idx + 1} (Asli ${p.pageNumber})`;
+
+      const actions = document.createElement('div');
+      actions.className = 'visual-actions';
+
+      const leftBtn = document.createElement('button');
+      leftBtn.type = 'button';
+      leftBtn.textContent = '←';
+      leftBtn.title = 'Geser kiri';
+      leftBtn.disabled = idx === 0;
+      leftBtn.addEventListener('click', () => {
+        const [m] = studio.visualPages.splice(idx, 1);
+        studio.visualPages.splice(idx - 1, 0, m);
+        renderVisualGrid();
+      });
+
+      const rotBtn = document.createElement('button');
+      rotBtn.type = 'button';
+      rotBtn.textContent = '↻';
+      rotBtn.title = 'Putar 90°';
+      rotBtn.addEventListener('click', () => {
+        p.extraRotate = (p.extraRotate + 90) % 360;
+        renderVisualGrid();
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = '✕';
+      delBtn.title = 'Hapus halaman';
+      delBtn.addEventListener('click', () => {
+        if (studio.visualPages.length <= 1) {
+          showAlert('Minimal 1 halaman harus dipertahankan.');
+          return;
+        }
+        studio.visualPages.splice(idx, 1);
+        renderVisualGrid();
+      });
+
+      actions.append(leftBtn, rotBtn, delBtn);
+      footer.append(label, actions);
+      card.append(thumbWrap, footer);
+      els.visualGrid.appendChild(card);
+    });
+  }
+
+  // ==================== E-SIGNATURE CANVAS & PLACEMENT ====================
+  const sigCtx = els.sigCanvas.getContext('2d');
+  let drawing = false;
+
+  function initSigCanvas() {
+    sigCtx.lineWidth = 2.6;
+    sigCtx.lineCap = 'round';
+    sigCtx.lineJoin = 'round';
+    sigCtx.strokeStyle = studio.sigInk;
+  }
+  initSigCanvas();
+
+  function getCanvasCoords(e) {
+    const rect = els.sigCanvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    return {
+      x: ((clientX - rect.left) / rect.width) * els.sigCanvas.width,
+      y: ((clientY - rect.top) / rect.height) * els.sigCanvas.height,
+    };
+  }
+
+  function startDraw(e) {
+    drawing = true;
+    sigCtx.strokeStyle = studio.sigInk;
+    const pos = getCanvasCoords(e);
+    sigCtx.beginPath();
+    sigCtx.moveTo(pos.x, pos.y);
+  }
+  function moveDraw(e) {
+    if (!drawing) return;
+    e.preventDefault();
+    const pos = getCanvasCoords(e);
+    sigCtx.lineTo(pos.x, pos.y);
+    sigCtx.stroke();
+  }
+  function endDraw() {
+    if (!drawing) return;
+    drawing = false;
+    studio.sigDataUrl = els.sigCanvas.toDataURL('image/png');
+    updateSignOverlay();
+  }
+
+  els.sigCanvas.addEventListener('mousedown', startDraw);
+  els.sigCanvas.addEventListener('mousemove', moveDraw);
+  window.addEventListener('mouseup', endDraw);
+  els.sigCanvas.addEventListener('touchstart', startDraw, { passive: false });
+  els.sigCanvas.addEventListener('touchmove', moveDraw, { passive: false });
+  window.addEventListener('touchend', endDraw);
+
+  els.sigClearBtn.addEventListener('click', () => {
+    sigCtx.clearRect(0, 0, els.sigCanvas.width, els.sigCanvas.height);
+    studio.sigDataUrl = null;
+    updateSignOverlay();
+  });
+
+  els.sigColorDots.forEach((dot) => {
+    dot.addEventListener('click', () => {
+      els.sigColorDots.forEach((d) => d.classList.remove('active'));
+      dot.classList.add('active');
+      studio.sigInk = dot.dataset.ink;
+      if (studio.sigMode === 'type') renderTypedSignature();
+    });
+  });
+
+  function renderTypedSignature() {
+    const text = els.sigTypeInput.value.trim();
+    if (!text) {
+      studio.sigDataUrl = null;
+      updateSignOverlay();
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = 480;
+    c.height = 140;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = studio.sigInk;
+    ctx.font = 'italic 54px "Brush Script MT", "Segoe Script", Georgia, cursive';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, c.width / 2, c.height / 2);
+    studio.sigDataUrl = c.toDataURL('image/png');
+    updateSignOverlay();
+  }
+
+  els.sigTypeInput.addEventListener('input', renderTypedSignature);
+
+  els.sigUploadInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      studio.sigDataUrl = reader.result;
+      updateSignOverlay();
+    };
+    reader.readAsDataURL(file);
+  });
+
+  els.sigModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.sigModeBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      studio.sigMode = btn.dataset.sigMode;
+      els.sigDrawWrap.classList.toggle('hidden', studio.sigMode !== 'draw');
+      els.sigTypeWrap.classList.toggle('hidden', studio.sigMode !== 'type');
+      els.sigUploadWrap.classList.toggle('hidden', studio.sigMode !== 'upload');
+      if (studio.sigMode === 'type') renderTypedSignature();
+    });
+  });
+
+  els.sigWidthSlider.addEventListener('input', () => {
+    const pct = Number(els.sigWidthSlider.value);
+    els.sigWidthVal.textContent = `${pct}%`;
+    studio.sigWidthRatio = pct / 100;
+    updateSignOverlay();
+  });
+
+  els.sigCaptionInput.addEventListener('input', updateSignOverlay);
+
+  function renderSignStage() {
+    if (studio.sigPages.length === 0) {
+      els.signStageSection.classList.add('hidden');
+      return;
+    }
+    els.signStageSection.classList.remove('hidden');
+    const page = studio.sigPages[studio.sigCurrentPageIdx];
+    els.signPageLabel.textContent = `Hal ${page.pageNumber} / ${studio.sigPages.length}`;
+    els.signPageStage.style.aspectRatio = `${page.width || 595} / ${page.height || 842}`;
+
+    if (page.thumbnailDataUrl) {
+      els.signPageImg.src = page.thumbnailDataUrl;
+      els.signPageImg.classList.remove('hidden');
+      els.signPageFallback.classList.add('hidden');
+    } else {
+      els.signPageImg.classList.add('hidden');
+      els.signPageFallback.classList.remove('hidden');
+      els.signPageFallback.textContent = `Halaman ${page.pageNumber} (${page.width}×${page.height} pt)`;
+    }
+    updateSignOverlay();
+  }
+
+  function updateSignOverlay() {
+    if (!studio.sigDataUrl || studio.sigPages.length === 0) {
+      els.signOverlayBox.classList.add('hidden');
+      return;
+    }
+    els.signOverlayBox.classList.remove('hidden');
+    els.signOverlayImg.src = studio.sigDataUrl;
+    els.signOverlayCaption.textContent = els.sigCaptionInput.value.trim();
+    els.signOverlayBox.style.left = `${studio.sigXRatio * 100}%`;
+    els.signOverlayBox.style.top = `${studio.sigYRatio * 100}%`;
+    els.signOverlayBox.style.width = `${studio.sigWidthRatio * 100}%`;
+  }
+
+  function moveSignatureToEvent(e) {
+    const rect = els.signPageStage.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const relX = (clientX - rect.left) / rect.width - studio.sigWidthRatio / 2;
+    const relY = (clientY - rect.top) / rect.height - 0.04;
+    studio.sigXRatio = Math.max(0.01, Math.min(0.95 - studio.sigWidthRatio, relX));
+    studio.sigYRatio = Math.max(0.01, Math.min(0.88, relY));
+    updateSignOverlay();
+  }
+
+  let draggingOverlay = false;
+  els.signPageStage.addEventListener('mousedown', (e) => {
+    draggingOverlay = true;
+    moveSignatureToEvent(e);
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (draggingOverlay) moveSignatureToEvent(e);
+  });
+  window.addEventListener('mouseup', () => {
+    draggingOverlay = false;
+  });
+
+  els.signPrevPage.addEventListener('click', () => {
+    if (studio.sigCurrentPageIdx > 0) {
+      studio.sigCurrentPageIdx -= 1;
+      renderSignStage();
+    }
+  });
+  els.signNextPage.addEventListener('click', () => {
+    if (studio.sigCurrentPageIdx < studio.sigPages.length - 1) {
+      studio.sigCurrentPageIdx += 1;
+      renderSignStage();
+    }
+  });
+
+  // ==================== FILE QUEUE ====================
   function addFiles(fileList) {
     clearAlert();
     const meta = getEffectiveMeta();
@@ -299,9 +734,7 @@
     const incoming = Array.from(fileList);
     const warnings = [];
 
-    if (!meta.multiple) {
-      clearFiles();
-    }
+    if (!meta.multiple) clearFiles();
 
     for (const file of incoming) {
       if (studio.files.length >= limits.maxBatchFiles) {
@@ -325,13 +758,11 @@
     if (warnings.length > 0) showAlert(warnings.join(' '));
     renderQueue();
 
-    // Auto-inspect page count for single-PDF tools
-    if (
-      studio.files.length === 1 &&
-      !meta.multiple &&
-      studio.files[0].file.name.toLowerCase().endsWith('.pdf')
-    ) {
+    if (studio.files.length === 1 && !meta.multiple && studio.files[0].file.name.toLowerCase().endsWith('.pdf')) {
       inspectSinglePdf(studio.files[0].file);
+      if (studio.activeTool === 'visual' || studio.activeTool === 'sign') {
+        loadThumbnailsForTool(studio.files[0].file, studio.activeTool);
+      }
     }
   }
 
@@ -350,7 +781,8 @@
       if (studio.files[idx].previewUrl) URL.revokeObjectURL(studio.files[idx].previewUrl);
       studio.files.splice(idx, 1);
       studio.inspectedInfo = null;
-      renderQueue();
+      if (studio.files.length === 0) clearFiles();
+      else renderQueue();
     }
   }
 
@@ -373,11 +805,8 @@
     const totalSize = studio.files.reduce((sum, x) => sum + x.file.size, 0);
     let metaLine = `Total: ${formatBytes(totalSize)}`;
     if (studio.inspectedInfo) {
-      if (studio.inspectedInfo.encrypted) {
-        metaLine += ' · Dokumen terkunci password';
-      } else if (studio.inspectedInfo.pageCount) {
-        metaLine += ` · ${studio.inspectedInfo.pageCount} halaman terdeteksi`;
-      }
+      if (studio.inspectedInfo.encrypted) metaLine += ' · Dokumen terkunci password';
+      else if (studio.inspectedInfo.pageCount) metaLine += ` · ${studio.inspectedInfo.pageCount} halaman terdeteksi`;
     }
     els.queueMeta.textContent = metaLine;
 
@@ -421,7 +850,6 @@
           : `${studio.inspectedInfo.pageCount} halaman`;
         fmeta.appendChild(badge);
       }
-
       info.append(name, fmeta);
 
       const controls = document.createElement('div');
@@ -431,7 +859,6 @@
         const upBtn = document.createElement('button');
         upBtn.type = 'button';
         upBtn.className = 'icon-btn';
-        upBtn.title = 'Naikkan urutan';
         upBtn.textContent = '↑';
         upBtn.disabled = index === 0;
         upBtn.addEventListener('click', () => moveFile(index, -1));
@@ -439,18 +866,15 @@
         const downBtn = document.createElement('button');
         downBtn.type = 'button';
         downBtn.className = 'icon-btn';
-        downBtn.title = 'Turunkan urutan';
         downBtn.textContent = '↓';
         downBtn.disabled = index === studio.files.length - 1;
         downBtn.addEventListener('click', () => moveFile(index, 1));
-
         controls.append(upBtn, downBtn);
       }
 
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'icon-btn';
-      rmBtn.title = 'Hapus';
       rmBtn.textContent = '✕';
       rmBtn.addEventListener('click', () => removeFile(item.id));
       controls.appendChild(rmBtn);
@@ -485,6 +909,32 @@
       return { url: '/api/pdf/organize', fd, label: 'Mengelola halaman PDF...' };
     }
 
+    if (t === 'visual') {
+      fd.append('file', studio.files[0].file);
+      const ops = studio.visualPages.map((p) => ({ pageNumber: p.pageNumber, rotate: p.extraRotate || 0 }));
+      fd.append('operations', JSON.stringify(ops));
+      return { url: '/api/pdf/visual-edit', fd, label: 'Menyimpan urutan & rotasi halaman PDF...' };
+    }
+
+    if (t === 'sign') {
+      if (!studio.sigDataUrl) {
+        showAlert('Buat atau unggah tanda tangan terlebih dahulu.');
+        return null;
+      }
+      fd.append('file', studio.files[0].file);
+      fd.append('signatureDataUrl', studio.sigDataUrl);
+      const pageNum = studio.sigPages[studio.sigCurrentPageIdx]
+        ? studio.sigPages[studio.sigCurrentPageIdx].pageNumber
+        : 1;
+      fd.append('pageNumber', String(pageNum));
+      fd.append('applyAllPages', els.sigAllPages.checked ? 'true' : 'false');
+      fd.append('xRatio', String(studio.sigXRatio));
+      fd.append('yRatio', String(studio.sigYRatio));
+      fd.append('widthRatio', String(studio.sigWidthRatio));
+      if (els.sigCaptionInput.value.trim()) fd.append('caption', els.sigCaptionInput.value.trim());
+      return { url: '/api/pdf/sign', fd, label: 'Menempelkan tanda tangan digital ke PDF...' };
+    }
+
     if (t === 'imgpdf') {
       if (studio.imgpdfDir === 'img2pdf') {
         studio.files.forEach((x) => fd.append('files', x.file));
@@ -514,6 +964,19 @@
       fd.append('pageNumberStart', els.pnStart.value || '1');
       if (els.annPages.value.trim()) fd.append('pages', els.annPages.value.trim());
       return { url: '/api/pdf/annotate', fd, label: 'Menerapkan watermark & nomor halaman...' };
+    }
+
+    if (t === 'pdf2word') {
+      fd.append('file', studio.files[0].file);
+      return { url: '/api/pdf/pdf-to-word', fd, label: 'Mengonversi PDF menjadi Microsoft Word (.docx)...' };
+    }
+
+    if (t === 'ocr') {
+      fd.append('file', studio.files[0].file);
+      fd.append('lang', els.ocrLang.value);
+      fd.append('dpi', els.ocrDpi.value);
+      if (els.ocrPages.value.trim()) fd.append('pages', els.ocrPages.value.trim());
+      return { url: '/api/pdf/ocr', fd, label: 'Menjalankan OCR (mengenali teks dari scan)...' };
     }
 
     if (t === 'security') {
@@ -576,8 +1039,10 @@
 
       if (xhr.status >= 200 && xhr.status < 300 && data) {
         renderResults(data);
+        if (window.KompressSaas) window.KompressSaas.refreshSession();
       } else {
         showAlert((data && data.error) || `Proses gagal (HTTP ${xhr.status}).`);
+        if (window.KompressSaas && data) window.KompressSaas.handleApiUpgrade(data);
         renderQueue();
       }
     };
@@ -611,10 +1076,11 @@
       const li = document.createElement('li');
       li.className = 'file-item';
 
+      const ext = (file.outputName.split('.').pop() || 'DOC').toUpperCase().slice(0, 4);
       const isPdf = (file.mimeType || '').includes('pdf');
       const thumb = document.createElement('div');
-      thumb.className = `file-thumb ${isPdf ? 'pdf' : 'img-fallback'}`;
-      thumb.textContent = isPdf ? 'PDF' : 'IMG';
+      thumb.className = `file-thumb ${isPdf ? 'pdf' : 'office'}`;
+      thumb.textContent = ext;
 
       const info = document.createElement('div');
       info.className = 'file-info';
@@ -648,6 +1114,13 @@
       els.resultsList.appendChild(li);
     }
 
+    if (data.textPreview) {
+      els.ocrPreviewText.textContent = data.textPreview;
+      els.ocrPreviewBox.classList.remove('hidden');
+    } else {
+      els.ocrPreviewBox.classList.add('hidden');
+    }
+
     const ctx = getContext();
     const storageText =
       ctx.storageDriver === 'r2'
@@ -659,9 +1132,7 @@
   }
 
   // Event bindings
-  els.tabs.forEach((btn) => {
-    btn.addEventListener('click', () => switchTool(btn.dataset.tool));
-  });
+  els.tabs.forEach((btn) => btn.addEventListener('click', () => switchTool(btn.dataset.tool)));
 
   els.dropzone.addEventListener('click', () => els.fileInput.click());
   els.dropzone.addEventListener('keydown', (e) => {
@@ -698,10 +1169,21 @@
   els.resetBtn.addEventListener('click', () => {
     clearFiles();
     els.resultsSection.classList.add('hidden');
+    els.ocrPreviewBox.classList.add('hidden');
     clearAlert();
   });
 
-  // Organize mode buttons
+  els.visualRestoreBtn.addEventListener('click', () => {
+    studio.visualPages = studio.visualOriginalPages.map((p) => ({ ...p, extraRotate: 0 }));
+    renderVisualGrid();
+  });
+
+  els.copyOcrBtn.addEventListener('click', () => {
+    navigator.clipboard.writeText(els.ocrPreviewText.textContent || '');
+    els.copyOcrBtn.textContent = 'Tersalin ✓';
+    setTimeout(() => { els.copyOcrBtn.textContent = 'Salin Teks'; }, 1500);
+  });
+
   els.orgModeBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       els.orgModeBtns.forEach((b) => b.classList.remove('active'));
@@ -711,7 +1193,6 @@
     });
   });
 
-  // Img <-> PDF direction switch
   els.imgpdfDirBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       els.imgpdfDirBtns.forEach((b) => b.classList.remove('active'));
@@ -724,12 +1205,10 @@
     });
   });
 
-  // Watermark page numbers toggle
   els.enablePageNumbers.addEventListener('change', () => {
     els.pageNumWrap.classList.toggle('hidden', !els.enablePageNumbers.checked);
   });
 
-  // Security protect / unlock switch
   els.secDirBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       els.secDirBtns.forEach((b) => b.classList.remove('active'));
