@@ -106,6 +106,11 @@ function createApp(options = {}) {
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
 
+  // Dedicated Auth Pages (/login & /register)
+  app.get(['/login', '/register'], (_req, res) => {
+    res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
+  });
+
   app.get('/api/health', async (_req, res) => {
     const [engines, storageHealth, dbHealth] = await Promise.all([
       detectEngines(),

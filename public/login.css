@@ -1,0 +1,477 @@
+:root {
+  --am-primary: #059669;
+  --am-primary-dark: #047857;
+  --am-primary-soft: #ecfdf5;
+  --am-panel-from: #34d399;
+  --am-panel-to: #059669;
+  --am-text: #111827;
+  --am-muted: #6b7280;
+  --am-line: #e5e7eb;
+  --am-placeholder: #9ca3af;
+  --am-danger-bg: #fef2f2;
+  --am-danger-text: #b91c1c;
+  --am-ok-bg: #ecfdf5;
+  --am-ok-text: #047857;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--am-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Outer Viewport Canvas */
+.am-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 10% 10%, #d1fae5 0, transparent 45%),
+    radial-gradient(circle at 90% 90%, #ccfbf1 0, transparent 45%),
+    #f0fdf4;
+}
+
+/* Floating Split-Screen Card with Inset Frame */
+.am-card {
+  width: 100%;
+  max-width: 1020px;
+  min-height: 620px;
+  display: flex;
+  padding: 14px;
+  background: #ffffff;
+  border-radius: 36px;
+  box-shadow:
+    0 30px 80px -20px rgba(5, 150, 105, 0.35),
+    0 8px 24px rgba(0, 0, 0, 0.06);
+}
+
+/* Left Brand/Hero Panel */
+.am-aside {
+  flex: 0 0 46%;
+  padding: 36px 40px;
+  border-radius: 26px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background:
+    radial-gradient(circle at 15% 15%, rgba(255, 255, 255, 0.28), transparent 40%),
+    linear-gradient(150deg, var(--am-panel-from) 0%, var(--am-panel-to) 100%);
+  color: #ffffff;
+}
+
+.am-aside::before,
+.am-aside::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+
+.am-aside::before {
+  width: 320px;
+  height: 320px;
+  right: -110px;
+  bottom: -90px;
+}
+
+.am-aside::after {
+  width: 180px;
+  height: 180px;
+  left: -70px;
+  bottom: 90px;
+}
+
+.am-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-start;
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 8px 14px;
+  text-decoration: none;
+  color: var(--am-text);
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 8px 20px -6px rgba(4, 120, 87, 0.28);
+}
+
+.am-brand-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.am-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.am-brand-text strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--am-text);
+}
+
+.am-brand-text small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--am-primary-dark);
+}
+
+.am-aside-title {
+  margin: 36px 0 10px;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  position: relative;
+  z-index: 2;
+}
+
+.am-aside-text {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  max-width: 320px;
+  color: rgba(255, 255, 255, 0.88);
+  position: relative;
+  z-index: 2;
+}
+
+/* Interactive Floating Glass + Chip Art */
+.am-art {
+  flex: 1;
+  min-height: 210px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 2;
+  margin-top: 16px;
+}
+
+.am-art-stage {
+  position: relative;
+  width: 280px;
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.am-art-main {
+  width: 132px;
+  height: 132px;
+  border-radius: 36px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  box-shadow: 0 20px 40px -12px rgba(4, 120, 87, 0.5);
+}
+
+.am-chip {
+  position: absolute;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: #ffffff;
+  color: var(--am-primary-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 12px 24px -8px rgba(4, 120, 87, 0.45);
+  animation: am-float 5s ease-in-out infinite;
+}
+
+.am-chip.c1 {
+  top: 8%;
+  left: 10%;
+  animation-delay: 0s;
+}
+
+.am-chip.c2 {
+  top: 14%;
+  right: 8%;
+  animation-delay: -1.5s;
+}
+
+.am-chip.c3 {
+  bottom: 6%;
+  left: 22%;
+  animation-delay: -3s;
+}
+
+@keyframes am-float {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .am-chip {
+    animation: none;
+  }
+}
+
+/* Right Form Panel */
+.am-main {
+  flex: 1;
+  padding: 48px 56px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.am-form-wrap {
+  width: 100%;
+  max-width: 380px;
+  margin: 0 auto;
+}
+
+.am-mobile-brand {
+  display: none;
+  margin-bottom: 24px;
+}
+
+.am-brand-mobile {
+  padding: 6px 12px 6px 6px;
+  border: 1px solid var(--am-line);
+  box-shadow: none;
+}
+
+.am-title {
+  margin: 0 0 6px;
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--am-text);
+}
+
+.am-sub {
+  margin: 0 0 28px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--am-muted);
+}
+
+/* Alert Banner */
+.am-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-bottom: 20px;
+}
+
+.am-alert svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.am-alert.error {
+  background: var(--am-danger-bg);
+  color: var(--am-danger-text);
+}
+
+.am-alert.ok {
+  background: var(--am-ok-bg);
+  color: var(--am-ok-text);
+}
+
+/* Signature Underline-Only Inputs */
+.am-field {
+  position: relative;
+  margin-bottom: 22px;
+}
+
+.am-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--am-muted);
+  margin-bottom: 2px;
+}
+
+.am-input {
+  width: 100%;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--am-text);
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px solid var(--am-line);
+  border-radius: 0;
+  padding: 10px 36px 10px 0;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.am-input::placeholder {
+  color: var(--am-placeholder);
+}
+
+.am-input:focus {
+  border-bottom-color: var(--am-primary);
+}
+
+/* Password Eye Toggle */
+.am-eye {
+  position: absolute;
+  right: 0;
+  bottom: 8px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--am-placeholder);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 0.15s ease;
+}
+
+.am-eye:hover {
+  color: var(--am-muted);
+}
+
+/* Secondary Row */
+.am-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: -6px 0 24px;
+  font-size: 13px;
+}
+
+.am-row-muted {
+  color: var(--am-muted);
+}
+
+.am-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--am-primary-dark);
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.am-link:hover {
+  text-decoration: underline;
+}
+
+/* Pill Submit Button */
+.am-btn {
+  width: 100%;
+  padding: 14px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--am-primary);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 12px 24px -10px rgba(5, 150, 105, 0.7);
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.am-btn:hover:not(:disabled) {
+  background: var(--am-primary-dark);
+}
+
+.am-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.am-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Footer Back Link */
+.am-foot {
+  margin-top: 24px;
+  text-align: center;
+  font-size: 13px;
+}
+
+.am-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--am-muted);
+  text-decoration: none;
+  font-weight: 500;
+  transition: color 0.15s ease;
+}
+
+.am-back-link:hover {
+  color: var(--am-primary-dark);
+}
+
+/* Mobile Responsive (<= 860px) */
+@media (max-width: 860px) {
+  .am-aside {
+    display: none;
+  }
+
+  .am-mobile-brand {
+    display: block;
+  }
+
+  .am-page {
+    padding: 12px;
+  }
+
+  .am-card {
+    min-height: calc(100vh - 24px);
+    padding: 0;
+    border-radius: 28px;
+  }
+
+  .am-main {
+    padding: 32px 24px;
+  }
+}

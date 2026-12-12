@@ -8,8 +8,6 @@
     usage: { usedToday: 0, dailyQuota: 3, remaining: 3 },
     plans: [],
     midtrans: { configured: false, clientKey: null, snapJsUrl: null },
-    authMode: 'login',
-    pendingPlanCode: null,
   };
 
   let snapScriptLoaded = false;
@@ -25,25 +23,6 @@
     userNameLabel: document.getElementById('userNameLabel'),
     userPlanTag: document.getElementById('userPlanTag'),
     logoutBtn: document.getElementById('logoutBtn'),
-
-    authModal: document.getElementById('authModal'),
-    authModalTitle: document.getElementById('authModalTitle'),
-    authModalSubtitle: document.getElementById('authModalSubtitle'),
-    authTabs: document.querySelectorAll('[data-auth-tab]'),
-    authAlert: document.getElementById('authAlert'),
-    authForm: document.getElementById('authForm'),
-    authNameWrap: document.getElementById('authNameWrap'),
-    authName: document.getElementById('authName'),
-    authEmail: document.getElementById('authEmail'),
-    authPassword: document.getElementById('authPassword'),
-    authPasswordHint: document.getElementById('authPasswordHint'),
-    authRegisterPerks: document.getElementById('authRegisterPerks'),
-    togglePasswordBtn: document.getElementById('togglePasswordBtn'),
-    eyeIconShow: document.getElementById('eyeIconShow'),
-    eyeIconHide: document.getElementById('eyeIconHide'),
-    authSubmitBtn: document.getElementById('authSubmitBtn'),
-    authSwitchText: document.getElementById('authSwitchText'),
-    authSwitchLink: document.getElementById('authSwitchLink'),
 
     pricingModal: document.getElementById('pricingModal'),
     pricingCurrentBanner: document.getElementById('pricingCurrentBanner'),
@@ -89,6 +68,15 @@
     if (parts.length === 0) return 'U';
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function goToLogin({ mode = 'login', reason = '', next = '/' } = {}) {
+    const q = new URLSearchParams();
+    if (mode === 'register') q.set('mode', 'register');
+    if (reason) q.set('reason', reason);
+    if (next && next !== '/') q.set('next', next);
+    const qs = q.toString();
+    window.location.href = qs ? `/login?${qs}` : '/login';
   }
 
   function syncBodyScroll() {
@@ -173,84 +161,6 @@
     }
   }
 
-  function resetPasswordVisibility() {
-    els.authPassword.type = 'password';
-    els.eyeIconShow.classList.remove('hidden');
-    els.eyeIconHide.classList.add('hidden');
-  }
-
-  function setAuthMode(mode) {
-    saasState.authMode = mode;
-    const isReg = mode === 'register';
-    els.authTabs.forEach((b) => b.classList.toggle('active', b.dataset.authTab === mode));
-    els.authNameWrap.classList.toggle('hidden', !isReg);
-    els.authName.required = isReg;
-    els.authPassword.autocomplete = isReg ? 'new-password' : 'current-password';
-    els.authPasswordHint.classList.toggle('hidden', !isReg);
-    els.authRegisterPerks.classList.toggle('hidden', !isReg);
-    els.authModalTitle.textContent = isReg ? 'Buat Akun Gratis' : 'Selamat Datang Kembali';
-    els.authModalSubtitle.textContent = isReg
-      ? 'Daftar cepat dalam 10 detik untuk kuota lebih besar & fitur Pro.'
-      : 'Masuk untuk mengakses kuota harian dan langganan Pro Anda.';
-    els.authSubmitBtn.textContent = isReg ? 'Daftar Sekarang' : 'Masuk';
-    els.authSwitchText.textContent = isReg ? 'Sudah punya akun?' : 'Belum punya akun?';
-    els.authSwitchLink.textContent = isReg ? 'Masuk di sini' : 'Daftar gratis sekarang';
-    els.authAlert.classList.add('hidden');
-    resetPasswordVisibility();
-
-    setTimeout(() => {
-      if (isReg) els.authName.focus();
-      else els.authEmail.focus();
-    }, 50);
-  }
-
-  async function handleAuthSubmit(e) {
-    e.preventDefault();
-    els.authAlert.classList.add('hidden');
-    const origText = els.authSubmitBtn.textContent;
-    els.authSubmitBtn.disabled = true;
-    els.authSubmitBtn.textContent = saasState.authMode === 'register' ? 'Mendaftarkan...' : 'Memeriksa...';
-
-    const endpoint = saasState.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
-    const body = {
-      email: els.authEmail.value.trim(),
-      password: els.authPassword.value,
-    };
-    if (saasState.authMode === 'register') {
-      body.name = els.authName.value.trim();
-    }
-
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        els.authAlert.textContent = data.error || 'Autentikasi gagal.';
-        els.authAlert.className = 'alert';
-        els.authAlert.classList.remove('hidden');
-      } else {
-        await refreshSession();
-        els.authForm.reset();
-        closeModal('authModal');
-        if (saasState.pendingPlanCode) {
-          const planCode = saasState.pendingPlanCode;
-          saasState.pendingPlanCode = null;
-          openPricing(`Akun berhasil masuk! Klik tombol pada paket pilihan Anda (${planCode}) untuk melanjutkan pembayaran.`);
-        }
-      }
-    } catch {
-      els.authAlert.textContent = 'Gagal terhubung ke server.';
-      els.authAlert.className = 'alert';
-      els.authAlert.classList.remove('hidden');
-    } finally {
-      els.authSubmitBtn.disabled = false;
-      els.authSubmitBtn.textContent = origText;
-    }
-  }
-
   async function loadSnapScript(snapJsUrl, clientKey) {
     if (snapScriptLoaded && window.snap) return true;
     if (!snapJsUrl || !clientKey) return false;
@@ -274,17 +184,9 @@
         <div>
           <strong>Mode Tamu</strong> · Sisa kuota hari ini: <strong>${saasState.usage.remaining}/${saasState.usage.dailyQuota}</strong> proses.
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="bannerLoginBtn">Masuk / Daftar Gratis</button>
+        <a href="/login?mode=register&next=%2F%3Fupgrade%3Dopen" class="btn btn-secondary btn-sm">Masuk / Daftar Gratis</a>
       `;
       els.pricingCurrentBanner.classList.remove('hidden');
-      const btn = document.getElementById('bannerLoginBtn');
-      if (btn) {
-        btn.addEventListener('click', () => {
-          closeModal('pricingModal');
-          setAuthMode('register');
-          openModal('authModal');
-        });
-      }
       return;
     }
 
@@ -441,13 +343,11 @@
 
   async function startCheckout(planCode, btnEl) {
     if (!saasState.authenticated) {
-      saasState.pendingPlanCode = planCode;
-      closeModal('pricingModal');
-      setAuthMode('register');
-      openModal('authModal');
-      els.authAlert.textContent = 'Daftar atau masuk terlebih dahulu untuk melanjutkan pembayaran paket Pro.';
-      els.authAlert.className = 'alert info';
-      els.authAlert.classList.remove('hidden');
+      goToLogin({
+        mode: 'register',
+        reason: 'upgrade',
+        next: `/?upgrade=${encodeURIComponent(planCode)}`,
+      });
       return;
     }
 
@@ -728,28 +628,12 @@
   }
 
   // Event bindings
-  els.openAuthBtn.addEventListener('click', () => {
-    setAuthMode('login');
-    openModal('authModal');
-  });
   els.openPricingBtn.addEventListener('click', () => openPricing());
   els.openAdminBtn.addEventListener('click', openAdminPanel);
   els.logoutBtn.addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
     await refreshSession();
   });
-
-  els.authTabs.forEach((b) => b.addEventListener('click', () => setAuthMode(b.dataset.authTab)));
-  els.authSwitchLink.addEventListener('click', () => {
-    setAuthMode(saasState.authMode === 'login' ? 'register' : 'login');
-  });
-  els.togglePasswordBtn.addEventListener('click', () => {
-    const isHidden = els.authPassword.type === 'password';
-    els.authPassword.type = isHidden ? 'text' : 'password';
-    els.eyeIconShow.classList.toggle('hidden', isHidden);
-    els.eyeIconHide.classList.toggle('hidden', !isHidden);
-  });
-  els.authForm.addEventListener('submit', handleAuthSubmit);
 
   els.adminTabs.forEach((b) => {
     b.addEventListener('click', () => {
@@ -783,10 +667,7 @@
     state: saasState,
     refreshSession,
     openPricing,
-    openAuth: (mode = 'login') => {
-      setAuthMode(mode);
-      openModal('authModal');
-    },
+    openAuth: (mode = 'login') => goToLogin({ mode }),
     handleApiUpgrade(payload) {
       if (payload && payload.upgradeRequired) {
         openPricing(payload.error || 'Upgrade ke Pro untuk melanjutkan.');
@@ -798,9 +679,18 @@
 
   const params = new URLSearchParams(window.location.search);
   const finishOrder = params.get('order_id');
+  const upgradeTarget = params.get('upgrade');
+
   refreshSession().then(() => {
     if (finishOrder && saasState.authenticated) {
       pollOrderStatus(finishOrder);
+    } else if (upgradeTarget) {
+      openPricing(
+        saasState.authenticated
+          ? 'Akun berhasil masuk! Pilih paket Pro di bawah ini untuk melanjutkan pembayaran.'
+          : ''
+      );
+      window.history.replaceState({}, '', '/');
     }
   });
 })();

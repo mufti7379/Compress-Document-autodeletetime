@@ -183,6 +183,14 @@ async function testLocalMode(imgBuf, pdfBuf) {
     const html = await homeRes.text();
     assert.ok(html.includes('Kompress Studio'));
 
+    const loginRes = await fetch(`${baseUrl}/login`);
+    assert.strictEqual(loginRes.status, 200);
+    const loginHtml = await loginRes.text();
+    assert.ok(loginHtml.includes('am-card') && loginHtml.includes('/login.css'));
+
+    const regPageRes = await fetch(`${baseUrl}/register`);
+    assert.strictEqual(regPageRes.status, 200);
+
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.strictEqual(healthRes.status, 200);
     const health = await healthRes.json();
