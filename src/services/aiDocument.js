@@ -334,8 +334,9 @@ function createAiDocumentService(cfg = config, deps = {}) {
 
       const body = {
         model,
+        stream: false,
         temperature: expectJson ? 0.1 : 0.3,
-        max_tokens: 2048,
+        max_tokens: 4096,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -364,8 +365,36 @@ function createAiDocumentService(cfg = config, deps = {}) {
           'Gagal memproses AI';
         throw new Error(`AI API error (${res.status}): ${errDetail}`);
       }
-      const text = (data?.choices?.[0]?.message?.content || '').trim();
-      if (!text) throw new Error('AI API tidak mengembalikan teks hasil.');
+
+      const choice = data?.choices?.[0];
+      const msg = choice?.message || {};
+      let text = '';
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        text = msg.content.trim();
+      } else if (Array.isArray(msg.content)) {
+        text = msg.content
+          .map((part) => (typeof part === 'string' ? part : part?.text || ''))
+          .join('')
+          .trim();
+      } else if (typeof choice?.text === 'string' && choice.text.trim()) {
+        text = choice.text.trim();
+      } else if (typeof data?.output_text === 'string' && data.output_text.trim()) {
+        text = data.output_text.trim();
+      } else if (typeof msg.reasoning_content === 'string' && msg.reasoning_content.trim()) {
+        text = msg.reasoning_content.trim();
+      } else if (typeof msg.reasoning === 'string' && msg.reasoning.trim()) {
+        text = msg.reasoning.trim();
+      }
+
+      if (!text) {
+        console.error(
+          `[AI Dokumen] Response kosong dari model=${model} finish_reason=${choice?.finish_reason || '-'}:`,
+          rawText.slice(0, 500)
+        );
+        throw new Error(
+          `AI API tidak mengembalikan teks hasil (finish_reason: ${choice?.finish_reason || 'unknown'}). Cek docker logs kompress-app untuk detail respons model.`
+        );
+      }
       return { text, provider: 'openai', model };
     } catch (err) {
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
