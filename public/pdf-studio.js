@@ -1,5 +1,19 @@
 (() => {
   const TOOL_META = {
+    ai: {
+      title: 'AI Dokumen — Rangkum, Review Kontrak & Ekstrak Invoice',
+      desc: 'Analisis PDF 1-klik tanpa ngetik prompt. Otomatis membaca PDF teks maupun PDF hasil scan (OCR).',
+      settingsTitle: 'Pengaturan AI Dokumen',
+      accept: '.pdf,application/pdf',
+      multiple: false,
+      reorderable: false,
+      dropHeading: 'Tarik & Lepas Dokumen PDF untuk Dianalisis AI',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> — coba gratis 1×/hari (maks 5 hal.)',
+      runLabel: (n) => (n > 1 ? `Analisis ${n} PDF dengan AI` : 'Analisis Dokumen dengan AI'),
+      minFiles: 1,
+      proOnly: false,
+      engineKey: 'ai',
+    },
     merge: {
       title: 'Gabung PDF (Merge)',
       desc: 'Gabungkan banyak file PDF menjadi satu dokumen. Atur urutannya dengan tombol ↑ / ↓.',
@@ -145,6 +159,8 @@
   const studio = {
     activeTool: 'compress',
     files: [],
+    aiMode: 'summary',
+    lastAiMarkdown: '',
     orgMode: 'extract',
     imgpdfDir: 'img2pdf',
     secDir: 'protect',
@@ -225,6 +241,14 @@
     zipBtn: document.getElementById('studioZipBtn'),
     resetBtn: document.getElementById('studioResetBtn'),
     resultsList: document.getElementById('studioResultsList'),
+    aiResultBox: document.getElementById('aiResultBox'),
+    aiMetaPills: document.getElementById('aiMetaPills'),
+    aiFreeLimitBanner: document.getElementById('aiFreeLimitBanner'),
+    aiFreeLimitText: document.getElementById('aiFreeLimitText'),
+    aiUpgradeBtn: document.getElementById('aiUpgradeBtn'),
+    aiInvoiceTableWrap: document.getElementById('aiInvoiceTableWrap'),
+    aiMarkdownView: document.getElementById('aiMarkdownView'),
+    copyAiBtn: document.getElementById('copyAiBtn'),
     ocrPreviewBox: document.getElementById('ocrPreviewBox'),
     ocrPreviewText: document.getElementById('ocrPreviewText'),
     copyOcrBtn: document.getElementById('copyOcrBtn'),
@@ -234,6 +258,9 @@
     runBtn: document.getElementById('studioRunBtn'),
 
     mergeOutputName: document.getElementById('mergeOutputName'),
+    aiModeBtns: document.querySelectorAll('.ai-mode-btn'),
+    aiLangSelect: document.getElementById('aiLangSelect'),
+    aiQuestionInput: document.getElementById('aiQuestionInput'),
     orgModeBtns: document.querySelectorAll('.org-mode-btn'),
     orgPagesInput: document.getElementById('orgPagesInput'),
     orgRotateWrap: document.getElementById('orgRotateWrap'),
@@ -306,6 +333,13 @@
 
   function getEffectiveMeta() {
     const base = { ...TOOL_META[studio.activeTool] };
+    if (studio.activeTool === 'ai' && studio.aiMode === 'invoice') {
+      base.multiple = true;
+      base.dropHeading = 'Tarik & Lepas 1 atau Banyak PDF Invoice / Kwitansi';
+      base.dropHint =
+        'atau <span class="link-text">pilih file PDF</span> — Pro mendukung ekstrak banyak invoice sekaligus ke 1 Excel (.csv)';
+      base.runLabel = (n) => (n > 1 ? `Ekstrak ${n} Invoice ke Excel` : 'Ekstrak Invoice ke Excel');
+    }
     if (studio.activeTool === 'imgpdf' && studio.imgpdfDir === 'pdf2img') {
       base.accept = '.pdf,application/pdf';
       base.multiple = false;
@@ -331,6 +365,16 @@
 
     if (!meta.engineKey) {
       els.engineTag.classList.add('hidden');
+      return;
+    }
+
+    if (meta.engineKey === 'ai') {
+      const ai = getContext().ai || {};
+      els.engineTag.textContent = ai.configured
+        ? `AI Aktif: ${ai.provider === 'gemini' ? 'Gemini' : 'OpenAI'} (${ai.model || 'auto'})`
+        : 'AI Belum Diset (Isi GEMINI_API_KEY di .env)';
+      els.engineTag.className = `pill ${ai.configured ? 'pill-success' : 'pill-warning'}`;
+      els.engineTag.classList.remove('hidden');
       return;
     }
 
@@ -381,6 +425,7 @@
     els.pdfStudioWorkspace.classList.remove('hidden');
     els.resultsSection.classList.add('hidden');
     els.ocrPreviewBox.classList.add('hidden');
+    if (els.aiResultBox) els.aiResultBox.classList.add('hidden');
     clearAlert();
     clearFiles();
 
@@ -895,6 +940,22 @@
     const fd = new FormData();
     const t = studio.activeTool;
 
+    if (t === 'ai') {
+      studio.files.forEach((x) => fd.append('files', x.file));
+      fd.append('mode', studio.aiMode);
+      fd.append('language', els.aiLangSelect.value);
+      if (els.aiQuestionInput.value.trim()) {
+        fd.append('customQuestion', els.aiQuestionInput.value.trim());
+      }
+      const modeNames = {
+        summary: 'Merangkum dokumen dengan AI...',
+        invoice: 'Mengekstrak data invoice ke tabel Excel...',
+        contract: 'Menganalisis risiko & pasal kontrak...',
+        study: 'Menyusun catatan belajar & kisi-kisi...',
+      };
+      return { url: '/api/ai/analyze', fd, label: modeNames[studio.aiMode] || 'Menganalisis PDF dengan AI...' };
+    }
+
     if (t === 'merge') {
       studio.files.forEach((x) => fd.append('files', x.file));
       if (els.mergeOutputName.value.trim()) fd.append('outputName', els.mergeOutputName.value.trim());
@@ -1057,6 +1118,59 @@
     xhr.send(reqInfo.fd);
   }
 
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatInlineMd(line) {
+    return escapeHtml(line)
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>');
+  }
+
+  function renderSafeMarkdown(mdText) {
+    const lines = String(mdText || '').split(/\r?\n/);
+    const html = [];
+    let inList = false;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (inList) {
+          html.push('</ul>');
+          inList = false;
+        }
+        continue;
+      }
+      if (line.startsWith('### ')) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push(`<h3>${formatInlineMd(line.slice(4))}</h3>`);
+      } else if (line.startsWith('## ')) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push(`<h2>${formatInlineMd(line.slice(3))}</h2>`);
+      } else if (line.startsWith('# ')) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push(`<h2>${formatInlineMd(line.slice(2))}</h2>`);
+      } else if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+        if (!inList) {
+          html.push('<ul>');
+          inList = true;
+        }
+        const item = line.replace(/^([-*•]|\d+\.)\s+/, '');
+        html.push(`<li>${formatInlineMd(item)}</li>`);
+      } else {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push(`<p>${formatInlineMd(line)}</p>`);
+      }
+    }
+    if (inList) html.push('</ul>');
+    return html.join('');
+  }
+
   function renderResults(data) {
     els.queueSection.classList.add('hidden');
     els.resultsSection.classList.remove('hidden');
@@ -1112,6 +1226,66 @@
 
       li.append(thumb, info, dlBtn);
       els.resultsList.appendChild(li);
+    }
+
+    if (data.aiResult && els.aiResultBox) {
+      const ai = data.aiResult;
+      studio.lastAiMarkdown = ai.markdown || '';
+      els.aiResultBox.classList.remove('hidden');
+
+      const pills = [
+        `<span class="pill pill-pro">${escapeHtml(ai.modeLabel)}</span>`,
+        `<span class="pill">${ai.totalAnalyzedPages}/${ai.totalSourcePages} halaman</span>`,
+      ];
+      if (ai.usedOcr) pills.push(`<span class="pill pill-success">OCR Scan Otomatis</span>`);
+      if (ai.model) pills.push(`<span class="pill">${escapeHtml(ai.model)}</span>`);
+      els.aiMetaPills.innerHTML = pills.join('');
+
+      if (ai.truncatedForFree) {
+        els.aiFreeLimitText.textContent = `Mode Gratis menganalisis ${ai.totalAnalyzedPages} dari ${ai.totalSourcePages} halaman. Upgrade Kompress Pro (Rp 30rb/bln) untuk membaca seluruh dokumen!`;
+        els.aiFreeLimitBanner.classList.remove('hidden');
+      } else {
+        els.aiFreeLimitBanner.classList.add('hidden');
+      }
+
+      if (Array.isArray(ai.invoiceRows) && ai.invoiceRows.length > 0) {
+        els.aiInvoiceTableWrap.classList.remove('hidden');
+        els.aiInvoiceTableWrap.innerHTML = `
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>No. Dokumen</th>
+                <th>Tanggal</th>
+                <th>Vendor</th>
+                <th>Deskripsi</th>
+                <th>Subtotal</th>
+                <th>PPN</th>
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ai.invoiceRows
+                .map(
+                  (r) => `<tr>
+                    <td><strong>${escapeHtml(r.nomor_dokumen || '-')}</strong><br/><span class="muted-sm">${escapeHtml(r.file || '')}</span></td>
+                    <td>${escapeHtml(r.tanggal || '-')}</td>
+                    <td>${escapeHtml(r.vendor || '-')}</td>
+                    <td>${escapeHtml(r.deskripsi_ringkas || '-')}</td>
+                    <td>${escapeHtml(r.mata_uang || 'IDR')} ${Number(r.subtotal || 0).toLocaleString('id-ID')}</td>
+                    <td>${Number(r.ppn || 0).toLocaleString('id-ID')}</td>
+                    <td><strong>${escapeHtml(r.mata_uang || 'IDR')} ${Number(r.total || 0).toLocaleString('id-ID')}</strong></td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>`;
+      } else {
+        els.aiInvoiceTableWrap.classList.add('hidden');
+      }
+
+      els.aiMarkdownView.innerHTML = renderSafeMarkdown(ai.markdown || '');
+    } else if (els.aiResultBox) {
+      els.aiResultBox.classList.add('hidden');
     }
 
     if (data.textPreview) {
@@ -1170,8 +1344,32 @@
     clearFiles();
     els.resultsSection.classList.add('hidden');
     els.ocrPreviewBox.classList.add('hidden');
+    if (els.aiResultBox) els.aiResultBox.classList.add('hidden');
     clearAlert();
   });
+
+  els.aiModeBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.aiModeBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      studio.aiMode = btn.dataset.aiMode;
+      syncToolUI();
+    });
+  });
+
+  if (els.copyAiBtn) {
+    els.copyAiBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(studio.lastAiMarkdown || '');
+      els.copyAiBtn.textContent = 'Tersalin ✓';
+      setTimeout(() => { els.copyAiBtn.textContent = 'Salin Hasil'; }, 1500);
+    });
+  }
+
+  if (els.aiUpgradeBtn) {
+    els.aiUpgradeBtn.addEventListener('click', () => {
+      if (window.KompressSaas) window.KompressSaas.openPricing();
+    });
+  }
 
   els.visualRestoreBtn.addEventListener('click', () => {
     studio.visualPages = studio.visualOriginalPages.map((p) => ({ ...p, extraRotate: 0 }));

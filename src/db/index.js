@@ -303,6 +303,16 @@ function createMemoryDb() {
         return l.user_id === null && l.client_ip === clientIp;
       }).length;
     },
+    async countDailyUsageByTool({ userId = null, clientIp = '', tool = '' }) {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      return usageLogs.filter((l) => {
+        if (l.created_at < startOfDay) return false;
+        if (tool && l.tool !== tool) return false;
+        if (userId) return l.user_id === Number(userId);
+        return l.user_id === null && l.client_ip === clientIp;
+      }).length;
+    },
     async getAdminOverview() {
       const now = new Date();
       const startOfDay = new Date();
@@ -719,6 +729,18 @@ function createMysqlDb(dbCfg) {
         : await getPool().query(
             `SELECT COUNT(*) AS cnt FROM usage_logs WHERE user_id IS NULL AND client_ip = ? AND created_at >= CURDATE()`,
             [String(clientIp || '').slice(0, 64)]
+          );
+      return Number(rows[0] ? rows[0].cnt : 0);
+    },
+    async countDailyUsageByTool({ userId = null, clientIp = '', tool = '' }) {
+      const [rows] = userId
+        ? await getPool().query(
+            `SELECT COUNT(*) AS cnt FROM usage_logs WHERE user_id = ? AND tool = ? AND created_at >= CURDATE()`,
+            [Number(userId), String(tool)]
+          )
+        : await getPool().query(
+            `SELECT COUNT(*) AS cnt FROM usage_logs WHERE user_id IS NULL AND client_ip = ? AND tool = ? AND created_at >= CURDATE()`,
+            [String(clientIp || '').slice(0, 64), String(tool)]
           );
       return Number(rows[0] ? rows[0].cnt : 0);
     },

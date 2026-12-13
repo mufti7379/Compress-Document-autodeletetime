@@ -86,6 +86,24 @@ const midtransClientKey = cleanEnv(process.env.MIDTRANS_CLIENT_KEY);
 const midtransIsProduction =
   cleanEnv(process.env.MIDTRANS_IS_PRODUCTION || 'false').toLowerCase() === 'true';
 
+// AI Document Assistant config (supports Gemini API & OpenAI-compatible: OpenAI / OpenRouter / Groq / 9router)
+const geminiApiKey = cleanEnv(process.env.GEMINI_API_KEY);
+const geminiModel = cleanEnv(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+const openaiApiKey = cleanEnv(process.env.OPENAI_API_KEY);
+const aiBaseUrl = (cleanEnv(process.env.AI_BASE_URL) || 'https://api.openai.com/v1').replace(/\/+$/, '');
+const openaiModel = cleanEnv(process.env.OPENAI_MODEL) || 'gpt-4o-mini';
+const requestedAiProvider = cleanEnv(process.env.AI_PROVIDER || 'auto').toLowerCase();
+
+let aiProvider = 'none';
+if (requestedAiProvider === 'gemini' || (requestedAiProvider === 'auto' && geminiApiKey)) {
+  aiProvider = 'gemini';
+} else if (requestedAiProvider === 'openai' || (requestedAiProvider === 'auto' && openaiApiKey)) {
+  aiProvider = 'openai';
+}
+const aiConfigured =
+  (aiProvider === 'gemini' && Boolean(geminiApiKey)) ||
+  (aiProvider === 'openai' && Boolean(openaiApiKey || cleanEnv(process.env.AI_BASE_URL)));
+
 const config = {
   port: parsePositiveInt(process.env.PORT, 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -141,6 +159,18 @@ const config = {
     apiBaseUrl: midtransIsProduction
       ? 'https://api.midtrans.com'
       : 'https://api.sandbox.midtrans.com',
+  },
+  ai: {
+    configured: aiConfigured,
+    provider: aiProvider,
+    geminiApiKey,
+    geminiModel,
+    openaiApiKey,
+    openaiModel,
+    baseUrl: aiBaseUrl,
+    freeDailyQuota: parsePositiveInt(process.env.AI_FREE_DAILY_QUOTA, 1),
+    freeMaxPages: parsePositiveInt(process.env.AI_FREE_MAX_PAGES, 5),
+    proMaxPages: parsePositiveInt(process.env.AI_PRO_MAX_PAGES, 100),
   },
 };
 

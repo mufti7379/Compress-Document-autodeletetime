@@ -170,6 +170,7 @@
       { label: 'Database', val: h.database?.driver === 'mysql' ? `MySQL (${h.database.database})` : 'In-Memory', ok: dbOk },
       { label: 'Cloudflare R2 / Storage', val: h.storage?.driver === 'r2' ? `R2 (${h.storage.bucket})` : 'Lokal', ok: r2Ok },
       { label: 'Midtrans Payment', val: mtOk ? (h.midtrans.isProduction ? 'Production' : 'Sandbox') : 'Belum dikonfigurasi', ok: mtOk },
+      { label: 'AI Dokumen', val: h.ai?.configured ? `${h.ai.provider} (${h.ai.model})` : 'Belum diset (.env)', ok: Boolean(h.ai?.configured) },
       { label: 'Ghostscript (Kompres PDF)', val: engines.ghostscript ? 'Aktif' : 'Fallback', ok: engines.ghostscript },
       { label: 'Poppler + QPDF + LibreOffice + OCR', val: `${engines.pdftoppm ? 'PDF' : '-'} / ${engines.qpdf ? 'QPDF' : '-'} / ${engines.libreoffice ? 'LO' : '-'} / ${engines.tesseract ? 'OCR' : '-'}`, ok: Boolean(engines.pdftoppm && engines.qpdf && engines.libreoffice && engines.tesseract) },
     ];

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Studio Pro — Suite PDF &amp; Kompresi Dokumen</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css?v=20261212-3" />
+  <link rel="stylesheet" href="/styles.css?v=20261214-9" />
 </head>
 <body>
   <div class="app-shell">
@@ -55,6 +55,9 @@
     <nav class="tool-nav" aria-label="Pilih alat dokumen">
       <button type="button" class="tool-tab active" data-tool="compress">
         <span class="tab-dot">⚡</span> Kompres
+      </button>
+      <button type="button" class="tool-tab" data-tool="ai">
+        <span class="tab-dot">✨</span> AI Dokumen <span class="new-mini">BARU</span>
       </button>
       <button type="button" class="tool-tab" data-tool="merge">
         <span class="tab-dot">📑</span> Gabung PDF
@@ -387,6 +390,18 @@
             </div>
           </div>
           <ul id="studioResultsList" class="file-list"></ul>
+          <div id="aiResultBox" class="ai-result-card hidden">
+            <div class="ai-result-head">
+              <div id="aiMetaPills" class="status-pills"></div>
+              <button id="copyAiBtn" type="button" class="btn btn-secondary btn-sm">Salin Hasil</button>
+            </div>
+            <div id="aiFreeLimitBanner" class="ai-upgrade-banner hidden">
+              <span id="aiFreeLimitText"></span>
+              <button id="aiUpgradeBtn" type="button" class="btn btn-pro btn-sm">Upgrade Pro</button>
+            </div>
+            <div id="aiInvoiceTableWrap" class="table-wrap hidden" style="margin-bottom:14px"></div>
+            <div id="aiMarkdownView" class="ai-markdown"></div>
+          </div>
           <div id="ocrPreviewBox" class="ocr-preview hidden">
             <div class="section-header">
               <strong>Cuplikan Teks OCR</strong>
@@ -401,6 +416,48 @@
       <!-- Contextual Settings Panel per Kompress Pro Tool -->
       <aside class="panel settings-panel">
         <h3 id="studioSettingsTitle" class="panel-title">Pengaturan</h3>
+
+        <!-- 0. AI DOKUMEN (4 MODE 1-KLIK) -->
+        <div class="studio-opt hidden" data-opt="ai">
+          <div class="field-group">
+            <label class="field-label">Pilih Mode AI (1-Klik)</label>
+            <div class="preset-grid">
+              <button type="button" class="preset-btn ai-mode-btn active" data-ai-mode="summary">
+                <strong>📋 Ringkasan</strong>
+                <span>Inti &amp; action items</span>
+              </button>
+              <button type="button" class="preset-btn ai-mode-btn" data-ai-mode="invoice">
+                <strong>🧾 Invoice → Excel</strong>
+                <span>Tabel + unduh CSV</span>
+              </button>
+              <button type="button" class="preset-btn ai-mode-btn" data-ai-mode="contract">
+                <strong>⚖️ Review Kontrak</strong>
+                <span>Risiko &amp; deadline</span>
+              </button>
+              <button type="button" class="preset-btn ai-mode-btn" data-ai-mode="study">
+                <strong>🎓 Catatan Belajar</strong>
+                <span>Materi &amp; kisi-kisi</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="aiLangSelect" class="field-label">Bahasa Output</label>
+            <select id="aiLangSelect" class="select-input">
+              <option value="id" selected>Bahasa Indonesia</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label for="aiQuestionInput" class="field-label">Pertanyaan Khusus (opsional)</label>
+            <textarea id="aiQuestionInput" rows="2" class="text-input" placeholder="Mis: Berapa total denda keterlambatan di pasal 5?"></textarea>
+          </div>
+
+          <div class="ai-hook-note">
+            <strong>Freemium:</strong> Coba gratis <strong>1×/hari</strong> (maks 5 hal.). Pelanggan <strong>Kompress Pro</strong> dapat analisis penuh hingga 100 halaman &amp; batch banyak invoice ke 1 Excel.
+          </div>
+        </div>
 
         <!-- 1. MERGE -->
         <div class="studio-opt" data-opt="merge">
@@ -789,8 +846,8 @@
     </div>
   </div>
 
-  <script src="/saas.js?v=20261212-6"></script>
-  <script src="/app.js?v=20261212-6"></script>
-  <script src="/pdf-studio.js?v=20261212-6"></script>
+  <script src="/saas.js?v=20261214-9"></script>
+  <script src="/app.js?v=20261214-9"></script>
+  <script src="/pdf-studio.js?v=20261214-9"></script>
 </body>
 </html>

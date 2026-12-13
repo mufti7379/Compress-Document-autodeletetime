@@ -10,6 +10,7 @@ const { createStorage } = require('../src/services/storage');
 const { createMemoryDb } = require('../src/db');
 const authService = require('../src/services/auth');
 const { createMidtransService } = require('../src/services/midtrans');
+const { createAiDocumentService } = require('../src/services/aiDocument');
 const baseConfig = require('../src/config');
 
 async function generateTestImage(width = 1600, height = 1200) {
@@ -266,7 +267,64 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     },
   };
 
-  const app = createApp({ storage, db, config: cfg, midtrans: mockMidtrans });
+  const mockAiService = createAiDocumentService(
+    {
+      ...cfg,
+      ai: {
+        configured: true,
+        provider: 'gemini',
+        geminiModel: 'gemini-2.5-flash',
+        freeDailyQuota: 1,
+        freeMaxPages: 2,
+        proMaxPages: 100,
+      },
+    },
+    {
+      async extractText(_buf, { maxPages }) {
+        return {
+          text: 'Invoice INV-2026-001 PT Maju Jaya total Rp 1.500.000 PPN 165.000 tanggal 2026-12-10.',
+          totalPages: 6,
+          analyzedPages: Math.min(6, maxPages),
+          truncated: 6 > maxPages,
+          usedOcr: false,
+        };
+      },
+      async callAi({ expectJson }) {
+        if (expectJson) {
+          return {
+            provider: 'gemini',
+            model: 'gemini-2.5-flash',
+            text: JSON.stringify({
+              ringkasan: 'Berhasil mengekstrak 1 invoice PT Maju Jaya.',
+              rows: [
+                {
+                  file: 'invoice.pdf',
+                  nomor_dokumen: 'INV-2026-001',
+                  tanggal: '2026-12-10',
+                  vendor: 'PT Maju Jaya',
+                  pelanggan: 'CV Sejahtera',
+                  deskripsi_ringkas: 'Jasa Pengiriman Logistik',
+                  mata_uang: 'IDR',
+                  subtotal: 1335000,
+                  ppn: 165000,
+                  total: 1500000,
+                  jatuh_tempo: '2026-12-24',
+                  catatan: 'Lunas',
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          provider: 'gemini',
+          model: 'gemini-2.5-flash',
+          text: '## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya sebesar Rp 1.500.000.\n## Poin-Poin Utama\n- Nomor INV-2026-001\n- Jatuh tempo 24 Des 2026',
+        };
+      },
+    }
+  );
+
+  const app = createApp({ storage, db, config: cfg, midtrans: mockMidtrans, aiService: mockAiService });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -309,6 +367,32 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(blockedJson.code, 'PRO_REQUIRED');
     assert.strictEqual(blockedJson.upgradeRequired, true);
     console.log('✓ [SaaS] Free user gated on Pro tool (403 PRO_REQUIRED) OK');
+
+    // 3b. Freemium Hook AI Dokumen: Free user gets 1st trial OK (capped at freeMaxPages), 2nd attempt -> 429 AI_QUOTA_EXCEEDED!
+    const fAiFree1 = new FormData();
+    fAiFree1.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan.pdf');
+    fAiFree1.append('mode', 'summary');
+    const aiFree1Res = await fetch(`${baseUrl}/api/ai/analyze`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fAiFree1,
+    });
+    assert.strictEqual(aiFree1Res.status, 200, 'Coba gratis pertama AI Dokumen harus berhasil');
+    const aiFree1 = await aiFree1Res.json();
+    assert.strictEqual(aiFree1.aiResult.truncatedForFree, true, 'Free user harus dibatasi ke halaman awal');
+    assert.ok(aiFree1.aiResult.markdown.includes('Ringkasan Eksekutif'));
+
+    const fAiFree2 = new FormData();
+    fAiFree2.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan2.pdf');
+    fAiFree2.append('mode', 'summary');
+    const aiFree2Res = await fetch(`${baseUrl}/api/ai/analyze`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fAiFree2,
+    });
+    assert.strictEqual(aiFree2Res.status, 429, 'Percobaan ke-2 user Free harus kena AI_QUOTA_EXCEEDED');
+    assert.strictEqual((await aiFree2Res.json()).code, 'AI_QUOTA_EXCEEDED');
+    console.log('✓ [AI Dokumen] Freemium Hook (1x gratis maks halaman -> 429 Upgrade) OK');
 
     // 4. Midtrans Checkout + Invalid Webhook rejected + Valid SHA-512 Webhook upgrades user to Pro!
     const chkRes = await fetch(`${baseUrl}/api/billing/checkout`, {
@@ -441,7 +525,23 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     const dlSigned = await fetch(`${baseUrl}${signData.files[0].downloadUrl}`, { redirect: 'manual' });
     assert.strictEqual(dlSigned.status, 302);
     assert.ok((dlSigned.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
-    console.log('✓ [Kompress Pro] Thumbnails, Visual Editor, E-Signature & R2 Presigned Download OK');
+
+    // Pro User runs Batch Invoice -> Excel CSV extraction via AI Dokumen!
+    const fAiInv = new FormData();
+    fAiInv.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'invoice1.pdf');
+    fAiInv.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'invoice2.pdf');
+    fAiInv.append('mode', 'invoice');
+    const aiInvRes = await fetch(`${baseUrl}/api/ai/analyze`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fAiInv,
+    });
+    assert.strictEqual(aiInvRes.status, 200, 'Pro user harus bisa batch ekstrak invoice');
+    const aiInv = await aiInvRes.json();
+    assert.strictEqual(aiInv.aiResult.truncatedForFree, false);
+    assert.strictEqual(aiInv.aiResult.invoiceRows.length, 1);
+    assert.ok(aiInv.files.some((f) => f.outputName.endsWith('.csv')), 'Harus menghasilkan file Excel .csv');
+    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, AI Batch Invoice->Excel CSV & R2 OK');
 
     // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();

@@ -53,6 +53,25 @@ DB_NETWORK=etos_internal
 ```
 *(Tabel `plans`, `users`, `transactions`, `usage_logs`, paket default, serta akun admin awal dari `ADMIN_EMAIL` / `ADMIN_PASSWORD` dibuat otomatis saat container pertama kali berjalan.)*
 
+## Setup AI Dokumen (✨ Rangkum, Review Kontrak & Ekstrak Invoice → Excel)
+
+Fitur **AI Dokumen** mendukung **4 mode 1-klik** (Ringkasan Eksekutif, Ekstrak Invoice → CSV Excel, Review Kontrak & Risiko, dan Catatan Belajar) dengan **auto-OCR** untuk PDF scan. User Gratis/Tamu mendapat **1× coba gratis/hari** (maks 5 hal.), sementara pelanggan **Kompress Pro** mendapat analisis penuh hingga 100 halaman & batch banyak invoice sekaligus.
+
+Pilih salah satu provider di `.env`:
+- **Opsi 1 — Google Gemini API (Rekomendasi awalan, ada free tier di [aistudio.google.com](https://aistudio.google.com)):**
+  ```env
+  AI_PROVIDER=gemini
+  GEMINI_API_KEY=AIza...
+  GEMINI_MODEL=gemini-2.5-flash
+  ```
+- **Opsi 2 — OpenAI / OpenRouter / Groq / `9router` VPS Anda:**
+  ```env
+  AI_PROVIDER=openai
+  OPENAI_API_KEY=sk-...
+  AI_BASE_URL=https://api.openai.com/v1
+  OPENAI_MODEL=gpt-4o-mini
+  ```
+
 ## Setup Payment Gateway Midtrans
 
 1. Masuk ke **Midtrans Dashboard** (Sandbox untuk tes atau Production untuk live).

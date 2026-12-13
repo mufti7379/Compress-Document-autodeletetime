@@ -16,6 +16,8 @@ const { compressImage } = require('./services/imageCompressor');
 const { compressPdf } = require('./services/pdfCompressor');
 const { detectEngines } = require('./services/pdfTools');
 const { createPdfToolsRouter } = require('./routes/pdfTools');
+const { createAiDocumentService } = require('./services/aiDocument');
+const { createAiDocumentRouter } = require('./routes/aiDocument');
 const { createAuthRouter } = require('./routes/auth');
 const { createBillingRouter } = require('./routes/billing');
 const { createAdminRouter } = require('./routes/admin');
@@ -56,6 +58,7 @@ function createApp(options = {}) {
   const storage = options.storage || defaultStorage;
   const db = options.db || defaultDb;
   const midtrans = options.midtrans || createMidtransService(cfg);
+  const aiService = options.aiService || createAiDocumentService(cfg);
   const authMiddleware = createAuthMiddleware(db, cfg);
 
   const app = express();
@@ -156,6 +159,7 @@ function createApp(options = {}) {
         configured: midtrans.isConfigured(),
         isProduction: cfg.midtrans.isProduction,
       },
+      ai: aiService.getInfo(),
       limits: {
         maxFileSizeMB: cfg.maxFileSizeMB,
         maxBatchFiles: cfg.maxBatchFiles,
@@ -169,10 +173,14 @@ function createApp(options = {}) {
   app.use('/api/billing', createBillingRouter({ db, midtrans, authMiddleware }));
   app.use('/api/admin', createAdminRouter({ db, authMiddleware }));
 
-  // Kompress Pro PDF Suite Routes
+  // Kompress Pro PDF Suite & AI Document Routes
   app.use(
     '/api/pdf',
     createPdfToolsRouter({ storage, upload, config: cfg, db, authMiddleware })
+  );
+  app.use(
+    '/api/ai',
+    createAiDocumentRouter({ aiService, storage, upload, config: cfg, db, authMiddleware })
   );
 
   // Batch Image & PDF Compression Route

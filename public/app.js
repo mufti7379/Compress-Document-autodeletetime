@@ -4,7 +4,8 @@
     preset: 'balanced',
     limits: { maxFileSizeMB: 50, maxBatchFiles: 20, cleanupTtlMinutes: 30 },
     storageDriver: 'local',
-    engines: { ghostscript: false, pdftoppm: false, qpdf: false, libreoffice: false },
+    engines: { ghostscript: false, pdftoppm: false, qpdf: false, libreoffice: false, tesseract: false },
+    ai: { configured: false, provider: 'none', model: null, freeDailyQuota: 1, freeMaxPages: 5 },
     busy: false,
     currentJobId: null,
   };
@@ -429,6 +430,9 @@
       }
       if (data.engines) {
         state.engines = data.engines;
+      }
+      if (data.ai) {
+        state.ai = data.ai;
       }
       if (data.ghostscript) {
         els.engineBadge.textContent =
