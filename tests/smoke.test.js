@@ -553,22 +553,37 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(dlSigned.status, 302);
     assert.ok((dlSigned.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
 
-    // Pro User runs Batch Invoice -> Excel CSV extraction via AI Dokumen!
+    // Pro User runs Async Batch Invoice -> Excel CSV extraction (202 Accepted + Polling, anti Cloudflare 524!)
     const fAiInv = new FormData();
     fAiInv.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'invoice1.pdf');
     fAiInv.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'invoice2.pdf');
     fAiInv.append('mode', 'invoice');
+    fAiInv.append('async', 'true');
     const aiInvRes = await fetch(`${baseUrl}/api/ai/analyze`, {
       method: 'POST',
       headers: { Cookie: userCookie },
       body: fAiInv,
     });
-    assert.strictEqual(aiInvRes.status, 200, 'Pro user harus bisa batch ekstrak invoice');
-    const aiInv = await aiInvRes.json();
+    assert.strictEqual(aiInvRes.status, 202, 'Async AI request harus mengembalikan HTTP 202');
+    const accepted = await aiInvRes.json();
+    assert.ok(accepted.pollUrl);
+
+    let aiInv = null;
+    for (let tries = 0; tries < 20; tries += 1) {
+      const pRes = await fetch(`${baseUrl}${accepted.pollUrl}`, { headers: { Cookie: userCookie } });
+      assert.strictEqual(pRes.status, 200);
+      const pData = await pRes.json();
+      if (pData.status === 'done') {
+        aiInv = pData.result;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(aiInv, 'Async AI job harus selesai');
     assert.strictEqual(aiInv.aiResult.truncatedForFree, false);
     assert.strictEqual(aiInv.aiResult.invoiceRows.length, 1);
     assert.ok(aiInv.files.some((f) => f.outputName.endsWith('.csv')), 'Harus menghasilkan file Excel .csv');
-    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, AI Batch Invoice->Excel CSV & R2 OK');
+    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, Async AI Batch Invoice->Excel CSV & R2 OK');
 
     // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();

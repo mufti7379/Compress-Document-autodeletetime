@@ -954,6 +954,7 @@
       fd.append('mode', studio.aiMode);
       fd.append('detailLevel', els.aiDepthSelect ? els.aiDepthSelect.value : 'detailed');
       fd.append('language', els.aiLangSelect.value);
+      fd.append('async', 'true');
       if (els.aiQuestionInput.value.trim()) {
         fd.append('customQuestion', els.aiQuestionInput.value.trim());
       }
@@ -1072,6 +1073,34 @@
     return null;
   }
 
+  function pollAiJob(pollUrl, onTick) {
+    return new Promise((resolve, reject) => {
+      const tick = async () => {
+        try {
+          const res = await fetch(pollUrl, { cache: 'no-store' });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            reject(new Error(data.error || `Gagal mengecek proses AI (HTTP ${res.status}).`));
+            return;
+          }
+          if (data.status === 'done' && data.result) {
+            resolve(data.result);
+            return;
+          }
+          if (data.status === 'error') {
+            reject(new Error(data.error || 'AI gagal memproses dokumen.'));
+            return;
+          }
+          if (onTick) onTick(data);
+          setTimeout(tick, 2000);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      setTimeout(tick, 1200);
+    });
+  }
+
   function runTool() {
     if (studio.busy || studio.files.length === 0) return;
     const reqInfo = buildRequest();
@@ -1091,23 +1120,46 @@
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
-        const pct = Math.min(60, Math.round((e.loaded / e.total) * 60));
+        const pct = Math.min(55, Math.round((e.loaded / e.total) * 55));
         els.progressBar.style.width = `${pct}%`;
-        if (pct >= 60) els.progressBar.style.width = '85%';
+        if (pct >= 55) els.progressBar.style.width = '75%';
       }
     };
 
-    xhr.onload = () => {
-      studio.busy = false;
-      els.progress.classList.add('hidden');
-      els.progressBar.style.width = '0%';
-
+    xhr.onload = async () => {
       let data = null;
       try {
         data = JSON.parse(xhr.responseText);
       } catch {
         data = null;
       }
+
+      // Async AI job accepted (HTTP 202) -> poll safely without hitting Cloudflare 100s 524 timeout!
+      if (xhr.status === 202 && data && data.pollUrl) {
+        try {
+          const finalResult = await pollAiJob(data.pollUrl, (info) => {
+            els.progressTitle.textContent = `${info.stage || reqInfo.label} (${info.elapsedSec || 0} dtk)`;
+            const prog = Math.min(95, 75 + Math.floor((info.elapsedSec || 0) / 4));
+            els.progressBar.style.width = `${prog}%`;
+          });
+          studio.busy = false;
+          els.progress.classList.add('hidden');
+          els.progressBar.style.width = '0%';
+          renderResults(finalResult);
+          if (window.KompressSaas) window.KompressSaas.refreshSession();
+        } catch (err) {
+          studio.busy = false;
+          els.progress.classList.add('hidden');
+          els.progressBar.style.width = '0%';
+          showAlert(err.message || 'Gagal memproses AI.');
+          renderQueue();
+        }
+        return;
+      }
+
+      studio.busy = false;
+      els.progress.classList.add('hidden');
+      els.progressBar.style.width = '0%';
 
       if (xhr.status >= 200 && xhr.status < 300 && data) {
         renderResults(data);
@@ -1276,18 +1328,26 @@
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: studio.aiSessionId, question: q }),
+        body: JSON.stringify({ sessionId: studio.aiSessionId, question: q, async: true }),
       });
-      const data = await res.json().catch(() => ({}));
-      loader.remove();
+      let data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
+      if (res.status === 202 && data && data.pollUrl) {
+        const labelSpan = loader.querySelector('span');
+        data = await pollAiJob(data.pollUrl, (info) => {
+          if (labelSpan) {
+            labelSpan.textContent = `${info.stage || 'AI sedang menyusun penjabaran...'} (${info.elapsedSec || 0} dtk)`;
+          }
+        });
+      } else if (!res.ok) {
+        loader.remove();
         els.aiFollowupAlert.textContent = data.error || 'Gagal menjawab pertanyaan lanjutan.';
         els.aiFollowupAlert.classList.remove('hidden');
         if (window.KompressSaas && data) window.KompressSaas.handleApiUpgrade(data);
         return;
       }
 
+      loader.remove();
       studio.lastAiMarkdown = data.answer || '';
       appendChatMessage('assistant', data.answer || '');
       updateFollowupBadge(data.remainingFollowups);
@@ -1295,9 +1355,9 @@
         els.exportAiMdBtn.href = data.exportTranscriptUrl;
         els.exportAiMdBtn.classList.remove('hidden');
       }
-    } catch {
+    } catch (err) {
       loader.remove();
-      els.aiFollowupAlert.textContent = 'Koneksi terputus saat menghubungi AI.';
+      els.aiFollowupAlert.textContent = err.message || 'Koneksi terputus saat menghubungi AI.';
       els.aiFollowupAlert.classList.remove('hidden');
     } finally {
       studio.aiChatBusy = false;
