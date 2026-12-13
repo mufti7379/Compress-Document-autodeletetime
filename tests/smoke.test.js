@@ -10,7 +10,7 @@ const { createStorage } = require('../src/services/storage');
 const { createMemoryDb } = require('../src/db');
 const authService = require('../src/services/auth');
 const { createMidtransService } = require('../src/services/midtrans');
-const { createAiDocumentService } = require('../src/services/aiDocument');
+const { createAiDocumentService, selectRelevantContext } = require('../src/services/aiDocument');
 const baseConfig = require('../src/config');
 
 async function generateTestImage(width = 1600, height = 1200) {
@@ -267,6 +267,19 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     },
   };
 
+  // 0. Unit check: Smart Page Retrieval (Mini-RAG) picks matching page under tight char budget
+  const samplePages = [
+    { pageNumber: 1, text: 'Pengumuman Resmi Rekrutmen Calon Pegawai Negeri Sipil Tahun 2026.' },
+    { pageNumber: 2, text: 'Ketentuan umum pendaftaran akun SSCASN dan jadwal seleksi administrasi.' },
+    { pageNumber: 3, text: 'Daftar jabatan tenaga kesehatan perawat dan dokter umum di klinik.' },
+    { pageNumber: 4, text: 'Formasi Jaksa Ahli Pertama membutuhkan kualifikasi S1 Ilmu Hukum IPK minimal 3.00.' },
+    { pageNumber: 5, text: 'Tata cara sanggah hasil seleksi administrasi dan jadwal ujian SKD.' },
+  ];
+  const ragPicked = selectRelevantContext(samplePages, 'kualifikasi formasi jaksa ahli pertama s1 hukum', 220);
+  assert.ok(ragPicked.includes('[Halaman 4]'), 'Mini-RAG harus memilih halaman yang paling relevan dengan pertanyaan');
+  assert.ok(ragPicked.includes('S1 Ilmu Hukum'), 'Mini-RAG harus menyertakan isi halaman relevan');
+  console.log('✓ [AI Mini-RAG] Smart Page Retrieval OK');
+
   const mockAiService = createAiDocumentService(
     {
       ...cfg,
@@ -274,26 +287,42 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
         configured: true,
         provider: 'gemini',
         geminiModel: 'gemini-2.5-flash',
+        proModel: 'gemini-2.5-pro-fast',
         freeDailyQuota: 1,
         freeMaxPages: 2,
         proMaxPages: 100,
+        maxChars: 30000,
+        qaMaxChars: 18000,
       },
     },
     {
       async extractText(_buf, { maxPages }) {
+        const analyzed = Math.min(6, maxPages);
+        const pages = [];
+        for (let p = 1; p <= analyzed; p += 1) {
+          pages.push({
+            pageNumber: p,
+            text:
+              p === 1
+                ? 'Invoice INV-2026-001 PT Maju Jaya total Rp 1.500.000 PPN 165.000 tanggal 2026-12-10.'
+                : `Lampiran halaman ${p} rincian pengiriman logistik dan syarat pembayaran jatuh tempo 24 Des 2026.`,
+          });
+        }
         return {
-          text: 'Invoice INV-2026-001 PT Maju Jaya total Rp 1.500.000 PPN 165.000 tanggal 2026-12-10.',
+          text: pages.map((p) => p.text).join('\n\n'),
+          pages,
           totalPages: 6,
-          analyzedPages: Math.min(6, maxPages),
+          analyzedPages: analyzed,
           truncated: 6 > maxPages,
           usedOcr: false,
         };
       },
-      async callAi({ expectJson }) {
+      async callAi({ expectJson, isPro, onChunk }) {
+        const chosenModel = isPro ? 'gemini-2.5-pro-fast' : 'gemini-2.5-flash';
         if (expectJson) {
           return {
             provider: 'gemini',
-            model: 'gemini-2.5-flash',
+            model: chosenModel,
             text: JSON.stringify({
               ringkasan: 'Berhasil mengekstrak 1 invoice PT Maju Jaya.',
               rows: [
@@ -315,9 +344,13 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
             }),
           };
         }
+        if (onChunk) {
+          onChunk('## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya...');
+          await new Promise((r) => setTimeout(r, 40));
+        }
         return {
           provider: 'gemini',
-          model: 'gemini-2.5-flash',
+          model: chosenModel,
           text: '## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya sebesar Rp 1.500.000.\n## Poin-Poin Utama\n- Nomor INV-2026-001\n- Jatuh tempo 24 Des 2026',
         };
       },
@@ -581,9 +614,37 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     }
     assert.ok(aiInv, 'Async AI job harus selesai');
     assert.strictEqual(aiInv.aiResult.truncatedForFree, false);
+    assert.strictEqual(aiInv.aiResult.model, 'gemini-2.5-pro-fast', 'User Pro harus memakai AI_PRO_MODEL');
     assert.strictEqual(aiInv.aiResult.invoiceRows.length, 1);
     assert.ok(aiInv.files.some((f) => f.outputName.endsWith('.csv')), 'Harus menghasilkan file Excel .csv');
-    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, Async AI Batch Invoice->Excel CSV & R2 OK');
+
+    // Pro User async follow-up chat streams partialText via polling
+    const proChatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({
+        sessionId: aiInv.aiResult.sessionId,
+        question: 'Kapan jatuh tempo pembayarannya?',
+        async: true,
+      }),
+    });
+    assert.strictEqual(proChatRes.status, 202);
+    const proChatAccepted = await proChatRes.json();
+    let sawPartial = false;
+    let proChatDone = null;
+    for (let tries = 0; tries < 25; tries += 1) {
+      const pr = await fetch(`${baseUrl}${proChatAccepted.pollUrl}`, { headers: { Cookie: userCookie } });
+      const pd = await pr.json();
+      if (pd.partialText) sawPartial = true;
+      if (pd.status === 'done') {
+        proChatDone = pd.result;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(proChatDone && proChatDone.model === 'gemini-2.5-pro-fast', 'Pro chat harus memakai AI_PRO_MODEL');
+    assert.strictEqual(sawPartial, true, 'Polling async AI harus meneruskan live partialText');
+    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, Async AI Fast Pro Model + Live Streaming & R2 OK');
 
     // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();

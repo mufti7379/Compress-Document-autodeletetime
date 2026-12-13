@@ -158,14 +158,16 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         const ownerUserId = req.user ? req.user.id : null;
         const ownerIp = req.clientIp || '';
 
-        const executeAnalyze = async (onStage) => {
-          onStage('Membaca teks PDF & mengirim ke AI...');
+        const executeAnalyze = async (onStage, onChunk = null) => {
+          onStage('Membaca teks PDF & memilih halaman relevan...');
           const analysis = await aiService.analyzeDocuments(targetFiles, {
             mode,
             language,
             detailLevel,
             maxPages,
             customQuestion,
+            isPro,
+            onChunk,
           });
 
           onStage('Menyimpan hasil dokumen ke penyimpanan...');
@@ -186,7 +188,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             mode,
             modeLabel: analysis.modeLabel,
             language,
-            contextText: analysis.combinedContext,
+            pages: Array.isArray(analysis.pages) ? analysis.pages : [],
+            contextText: analysis.combinedContext || '',
             totalSourcePages: analysis.totalSourcePages,
             totalAnalyzedPages: analysis.totalAnalyzedPages,
             followupCount: 0,
@@ -268,6 +271,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             ownerIp,
             status: 'processing',
             stage: 'Memulai analisis PDF dengan AI...',
+            partialText: '',
             startedAt: Date.now(),
             expiresAt: Date.now() + 20 * 60 * 1000,
             result: null,
@@ -276,9 +280,15 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           aiJobs.set(aiJobId, jobEntry);
 
           // Run in background so Cloudflare never hits 100s HTTP 524!
-          executeAnalyze((st) => {
-            jobEntry.stage = st;
-          })
+          executeAnalyze(
+            (st) => {
+              jobEntry.stage = st;
+            },
+            (partial) => {
+              jobEntry.partialText = partial;
+              jobEntry.stage = 'AI sedang menulis penjabaran...';
+            }
+          )
             .then((result) => {
               jobEntry.status = 'done';
               jobEntry.stage = 'Selesai';
@@ -344,12 +354,15 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         });
       }
 
-      const executeChat = async () => {
+      const executeChat = async (onChunk = null) => {
         const reply = await aiService.chatWithDocument({
+          pages: session.pages,
           contextText: session.contextText,
           question,
           history: session.messages,
           language: session.language,
+          isPro,
+          onChunk,
         });
 
         session.followupCount += 1;
@@ -374,7 +387,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           ownerUserId: req.user ? req.user.id : null,
           ownerIp: req.clientIp || '',
           status: 'processing',
-          stage: 'AI sedang menyusun jawaban rinci...',
+          stage: 'Memilih halaman relevan & mengirim ke AI...',
+          partialText: '',
           startedAt: Date.now(),
           expiresAt: Date.now() + 20 * 60 * 1000,
           result: null,
@@ -382,7 +396,10 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         };
         aiJobs.set(aiJobId, jobEntry);
 
-        executeChat()
+        executeChat((partial) => {
+          jobEntry.partialText = partial;
+          jobEntry.stage = 'AI sedang menulis jawaban...';
+        })
           .then((result) => {
             jobEntry.status = 'done';
             jobEntry.result = result;
@@ -429,6 +446,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       aiJobId: job.aiJobId,
       status: job.status,
       stage: job.stage,
+      partialText: job.partialText || '',
       elapsedSec: Math.round((Date.now() - job.startedAt) / 1000),
       result: job.status === 'done' ? job.result : null,
       error: job.status === 'error' ? job.error : null,

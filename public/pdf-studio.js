@@ -1092,13 +1092,28 @@
             return;
           }
           if (onTick) onTick(data);
-          setTimeout(tick, 2000);
+          setTimeout(tick, 1200);
         } catch (err) {
           reject(err);
         }
       };
-      setTimeout(tick, 1200);
+      setTimeout(tick, 800);
     });
+  }
+
+  function createStreamingBubble(titleText) {
+    const box = document.createElement('div');
+    box.className = 'ai-msg-assistant';
+
+    const head = document.createElement('div');
+    head.className = 'ai-msg-assistant-head';
+    head.innerHTML = `<span>✨ ${escapeHtml(titleText || 'AI sedang menulis...')}</span><span class="pill pill-pro">Live</span>`;
+
+    const body = document.createElement('div');
+    body.className = 'ai-markdown';
+
+    box.append(head, body);
+    return { box, body, head };
   }
 
   function runTool() {
@@ -1136,11 +1151,32 @@
 
       // Async AI job accepted (HTTP 202) -> poll safely without hitting Cloudflare 100s 524 timeout!
       if (xhr.status === 202 && data && data.pollUrl) {
+        let streamBubble = null;
         try {
           const finalResult = await pollAiJob(data.pollUrl, (info) => {
             els.progressTitle.textContent = `${info.stage || reqInfo.label} (${info.elapsedSec || 0} dtk)`;
-            const prog = Math.min(95, 75 + Math.floor((info.elapsedSec || 0) / 4));
+            const prog = Math.min(95, 75 + Math.floor((info.elapsedSec || 0) / 3));
             els.progressBar.style.width = `${prog}%`;
+
+            // Show live Markdown tokens as soon as the first chunk arrives (fast perceived latency!)
+            if (info.partialText && els.aiResultBox && els.aiChatThread && studio.activeTool === 'ai') {
+              if (!streamBubble) {
+                els.resultsSection.classList.remove('hidden');
+                els.aiResultBox.classList.remove('hidden');
+                els.resultsList.innerHTML = '';
+                els.resultHeadline.textContent = 'AI sedang menyusun hasil...';
+                els.zipBtn.classList.add('hidden');
+                if (els.aiInvoiceTableWrap) els.aiInvoiceTableWrap.classList.add('hidden');
+                if (els.aiFreeLimitBanner) els.aiFreeLimitBanner.classList.add('hidden');
+                if (els.aiFollowupWrap) els.aiFollowupWrap.classList.add('hidden');
+                els.aiChatThread.innerHTML = '';
+                const userPrompt = els.aiQuestionInput ? els.aiQuestionInput.value.trim() : '';
+                if (userPrompt) appendChatMessage('user', userPrompt);
+                streamBubble = createStreamingBubble('AI sedang menulis penjabaran...');
+                els.aiChatThread.appendChild(streamBubble.box);
+              }
+              streamBubble.body.innerHTML = renderSafeMarkdown(info.partialText);
+            }
           });
           studio.busy = false;
           els.progress.classList.add('hidden');
@@ -1151,6 +1187,7 @@
           studio.busy = false;
           els.progress.classList.add('hidden');
           els.progressBar.style.width = '0%';
+          if (streamBubble && streamBubble.box) streamBubble.box.remove();
           showAlert(err.message || 'Gagal memproses AI.');
           renderQueue();
         }
@@ -1324,6 +1361,7 @@
     els.aiChatThread.appendChild(loader);
     loader.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
+    let streamBubble = null;
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
@@ -1335,7 +1373,14 @@
       if (res.status === 202 && data && data.pollUrl) {
         const labelSpan = loader.querySelector('span');
         data = await pollAiJob(data.pollUrl, (info) => {
-          if (labelSpan) {
+          if (info.partialText) {
+            if (!streamBubble) {
+              loader.remove();
+              streamBubble = createStreamingBubble('AI sedang menulis jawaban...');
+              els.aiChatThread.appendChild(streamBubble.box);
+            }
+            streamBubble.body.innerHTML = renderSafeMarkdown(info.partialText);
+          } else if (labelSpan) {
             labelSpan.textContent = `${info.stage || 'AI sedang menyusun penjabaran...'} (${info.elapsedSec || 0} dtk)`;
           }
         });
@@ -1348,6 +1393,7 @@
       }
 
       loader.remove();
+      if (streamBubble && streamBubble.box) streamBubble.box.remove();
       studio.lastAiMarkdown = data.answer || '';
       appendChatMessage('assistant', data.answer || '');
       updateFollowupBadge(data.remainingFollowups);
@@ -1357,6 +1403,7 @@
       }
     } catch (err) {
       loader.remove();
+      if (streamBubble && streamBubble.box) streamBubble.box.remove();
       els.aiFollowupAlert.textContent = err.message || 'Koneksi terputus saat menghubungi AI.';
       els.aiFollowupAlert.classList.remove('hidden');
     } finally {
