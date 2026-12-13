@@ -16,6 +16,7 @@ services:
       - kompress_internal
       - proxy_shared
       - db_shared
+      - ai_shared
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=${PROXY_NETWORK:-proxy}"
@@ -30,4 +31,7 @@ networks:
     external: true
   db_shared:
     name: ${DB_NETWORK:-etos_internal}
+    external: true
+  ai_shared:
+    name: ${AI_NETWORK:-hermes-edge}
     external: true

@@ -344,11 +344,21 @@ function createAiDocumentService(cfg = config, deps = {}) {
         body: JSON.stringify(body),
         signal: controller.signal,
       });
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text().catch(() => '');
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        throw new Error(
-          `AI API error (${res.status}): ${data?.error?.message || 'Gagal memproses AI'}`
-        );
+        const errDetail =
+          (typeof data?.error === 'string' && data.error) ||
+          data?.error?.message ||
+          data?.message ||
+          rawText.slice(0, 200) ||
+          'Gagal memproses AI';
+        throw new Error(`AI API error (${res.status}): ${errDetail}`);
       }
       const text = (data?.choices?.[0]?.message?.content || '').trim();
       if (!text) throw new Error('AI API tidak mengembalikan teks hasil.');
