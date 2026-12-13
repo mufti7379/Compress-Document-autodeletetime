@@ -1,15 +1,15 @@
 (() => {
   const TOOL_META = {
     ai: {
-      title: 'AI Dokumen — Rangkum, Review Kontrak & Ekstrak Invoice',
-      desc: 'Analisis PDF 1-klik tanpa ngetik prompt. Otomatis membaca PDF teks maupun PDF hasil scan (OCR).',
+      title: 'AI Dokumen — Tanya, Jabarkan & Bedah Isi PDF',
+      desc: 'Unggah PDF lalu tanyakan apa pun secara mendalam. Lanjutkan diskusi di thread tanya jawab tanpa upload ulang.',
       settingsTitle: 'Pengaturan AI Dokumen',
       accept: '.pdf,application/pdf',
       multiple: false,
       reorderable: false,
-      dropHeading: 'Tarik & Lepas Dokumen PDF untuk Dianalisis AI',
-      dropHint: 'atau <span class="link-text">pilih file PDF</span> — coba gratis 1×/hari (maks 5 hal.)',
-      runLabel: (n) => (n > 1 ? `Analisis ${n} PDF dengan AI` : 'Analisis Dokumen dengan AI'),
+      dropHeading: 'Tarik & Lepas Dokumen PDF untuk Dibedah AI',
+      dropHint: 'atau <span class="link-text">pilih file PDF</span> — coba gratis 1 dokumen/hari + 2 pertanyaan lanjutan',
+      runLabel: (n) => (n > 1 ? `Analisis ${n} PDF dengan AI` : 'Jabarkan & Analisis PDF'),
       minFiles: 1,
       proOnly: false,
       engineKey: 'ai',
@@ -159,7 +159,9 @@
   const studio = {
     activeTool: 'compress',
     files: [],
-    aiMode: 'summary',
+    aiMode: 'qa',
+    aiSessionId: null,
+    aiChatBusy: false,
     lastAiMarkdown: '',
     orgMode: 'extract',
     imgpdfDir: 'img2pdf',
@@ -243,11 +245,17 @@
     resultsList: document.getElementById('studioResultsList'),
     aiResultBox: document.getElementById('aiResultBox'),
     aiMetaPills: document.getElementById('aiMetaPills'),
+    exportAiMdBtn: document.getElementById('exportAiMdBtn'),
     aiFreeLimitBanner: document.getElementById('aiFreeLimitBanner'),
     aiFreeLimitText: document.getElementById('aiFreeLimitText'),
     aiUpgradeBtn: document.getElementById('aiUpgradeBtn'),
     aiInvoiceTableWrap: document.getElementById('aiInvoiceTableWrap'),
-    aiMarkdownView: document.getElementById('aiMarkdownView'),
+    aiChatThread: document.getElementById('aiChatThread'),
+    aiFollowupWrap: document.getElementById('aiFollowupWrap'),
+    aiFollowupBadge: document.getElementById('aiFollowupBadge'),
+    aiFollowupInput: document.getElementById('aiFollowupInput'),
+    aiFollowupSendBtn: document.getElementById('aiFollowupSendBtn'),
+    aiFollowupAlert: document.getElementById('aiFollowupAlert'),
     copyAiBtn: document.getElementById('copyAiBtn'),
     ocrPreviewBox: document.getElementById('ocrPreviewBox'),
     ocrPreviewText: document.getElementById('ocrPreviewText'),
@@ -259,6 +267,7 @@
 
     mergeOutputName: document.getElementById('mergeOutputName'),
     aiModeBtns: document.querySelectorAll('.ai-mode-btn'),
+    aiDepthSelect: document.getElementById('aiDepthSelect'),
     aiLangSelect: document.getElementById('aiLangSelect'),
     aiQuestionInput: document.getElementById('aiQuestionInput'),
     orgModeBtns: document.querySelectorAll('.org-mode-btn'),
@@ -943,15 +952,17 @@
     if (t === 'ai') {
       studio.files.forEach((x) => fd.append('files', x.file));
       fd.append('mode', studio.aiMode);
+      fd.append('detailLevel', els.aiDepthSelect ? els.aiDepthSelect.value : 'detailed');
       fd.append('language', els.aiLangSelect.value);
       if (els.aiQuestionInput.value.trim()) {
         fd.append('customQuestion', els.aiQuestionInput.value.trim());
       }
       const modeNames = {
-        summary: 'Merangkum dokumen dengan AI...',
+        qa: 'Membaca PDF & menjabarkan jawaban Anda secara rinci...',
+        summary: 'Membedah isi dokumen secara menyeluruh...',
         invoice: 'Mengekstrak data invoice ke tabel Excel...',
-        contract: 'Menganalisis risiko & pasal kontrak...',
-        study: 'Menyusun catatan belajar & kisi-kisi...',
+        contract: 'Menganalisis risiko & pasal kontrak secara rinci...',
+        study: 'Menyusun catatan belajar & kisi-kisi lengkap...',
       };
       return { url: '/api/ai/analyze', fd, label: modeNames[studio.aiMode] || 'Menganalisis PDF dengan AI...' };
     }
@@ -1136,16 +1147,47 @@
     const lines = String(mdText || '').split(/\r?\n/);
     const html = [];
     let inList = false;
+    let i = 0;
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
+    while (i < lines.length) {
+      const line = lines[i].trim();
       if (!line) {
-        if (inList) {
-          html.push('</ul>');
-          inList = false;
-        }
+        if (inList) { html.push('</ul>'); inList = false; }
+        i += 1;
         continue;
       }
+
+      // Detect Markdown Table (| col | col | followed by | --- | --- |)
+      if (
+        line.includes('|') &&
+        i + 1 < lines.length &&
+        /^\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1].trim())
+      ) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        const parseRow = (r) =>
+          r
+            .trim()
+            .replace(/^\||\|$/g, '')
+            .split('|')
+            .map((c) => formatInlineMd(c.trim()));
+
+        const headers = parseRow(line);
+        i += 2; // skip header & separator
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes('|')) {
+          rows.push(parseRow(lines[i]));
+          i += 1;
+        }
+        html.push(
+          `<div class="table-wrap"><table class="data-table"><thead><tr>${headers
+            .map((h) => `<th>${h}</th>`)
+            .join('')}</tr></thead><tbody>${rows
+            .map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`)
+            .join('')}</tbody></table></div>`
+        );
+        continue;
+      }
+
       if (line.startsWith('### ')) {
         if (inList) { html.push('</ul>'); inList = false; }
         html.push(`<h3>${formatInlineMd(line.slice(4))}</h3>`);
@@ -1156,19 +1198,112 @@
         if (inList) { html.push('</ul>'); inList = false; }
         html.push(`<h2>${formatInlineMd(line.slice(2))}</h2>`);
       } else if (/^[-*•]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
-        if (!inList) {
-          html.push('<ul>');
-          inList = true;
-        }
+        if (!inList) { html.push('<ul>'); inList = true; }
         const item = line.replace(/^([-*•]|\d+\.)\s+/, '');
         html.push(`<li>${formatInlineMd(item)}</li>`);
       } else {
         if (inList) { html.push('</ul>'); inList = false; }
         html.push(`<p>${formatInlineMd(line)}</p>`);
       }
+      i += 1;
     }
     if (inList) html.push('</ul>');
     return html.join('');
+  }
+
+  function appendChatMessage(role, content) {
+    if (!els.aiChatThread) return;
+    if (role === 'user') {
+      const div = document.createElement('div');
+      div.className = 'ai-msg-user';
+      div.textContent = content;
+      els.aiChatThread.appendChild(div);
+      return;
+    }
+
+    const box = document.createElement('div');
+    box.className = 'ai-msg-assistant';
+
+    const head = document.createElement('div');
+    head.className = 'ai-msg-assistant-head';
+    head.innerHTML = `<span>✨ Penjabaran AI Dokumen</span>`;
+    const cpBtn = document.createElement('button');
+    cpBtn.type = 'button';
+    cpBtn.className = 'btn btn-ghost btn-sm';
+    cpBtn.textContent = 'Salin';
+    cpBtn.addEventListener('click', () => {
+      navigator.clipboard.writeText(content);
+      cpBtn.textContent = 'Tersalin ✓';
+      setTimeout(() => { cpBtn.textContent = 'Salin'; }, 1400);
+    });
+    head.appendChild(cpBtn);
+
+    const body = document.createElement('div');
+    body.className = 'ai-markdown';
+    body.innerHTML = renderSafeMarkdown(content);
+
+    box.append(head, body);
+    els.aiChatThread.appendChild(box);
+  }
+
+  function updateFollowupBadge(remaining) {
+    if (!els.aiFollowupBadge) return;
+    if (remaining === null || remaining === undefined) {
+      els.aiFollowupBadge.textContent = 'Pro: Tanya lanjutan tanpa batas';
+    } else {
+      els.aiFollowupBadge.textContent = `Sisa pertanyaan lanjutan gratis: ${remaining}×`;
+    }
+  }
+
+  async function sendAiFollowup(questionText) {
+    const q = String(questionText ?? els.aiFollowupInput.value).trim();
+    if (!q || !studio.aiSessionId || studio.aiChatBusy) return;
+
+    els.aiFollowupAlert.classList.add('hidden');
+    studio.aiChatBusy = true;
+    els.aiFollowupInput.value = '';
+    els.aiFollowupSendBtn.disabled = true;
+    els.aiFollowupSendBtn.textContent = '...';
+
+    appendChatMessage('user', q);
+    const loader = document.createElement('div');
+    loader.className = 'ai-msg-loading';
+    loader.innerHTML = `<div class="spinner" aria-hidden="true"></div><span>AI sedang membaca dokumen &amp; menyusun penjabaran...</span>`;
+    els.aiChatThread.appendChild(loader);
+    loader.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    try {
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: studio.aiSessionId, question: q }),
+      });
+      const data = await res.json().catch(() => ({}));
+      loader.remove();
+
+      if (!res.ok) {
+        els.aiFollowupAlert.textContent = data.error || 'Gagal menjawab pertanyaan lanjutan.';
+        els.aiFollowupAlert.classList.remove('hidden');
+        if (window.KompressSaas && data) window.KompressSaas.handleApiUpgrade(data);
+        return;
+      }
+
+      studio.lastAiMarkdown = data.answer || '';
+      appendChatMessage('assistant', data.answer || '');
+      updateFollowupBadge(data.remainingFollowups);
+      if (data.exportTranscriptUrl && els.exportAiMdBtn) {
+        els.exportAiMdBtn.href = data.exportTranscriptUrl;
+        els.exportAiMdBtn.classList.remove('hidden');
+      }
+    } catch {
+      loader.remove();
+      els.aiFollowupAlert.textContent = 'Koneksi terputus saat menghubungi AI.';
+      els.aiFollowupAlert.classList.remove('hidden');
+    } finally {
+      studio.aiChatBusy = false;
+      els.aiFollowupSendBtn.disabled = false;
+      els.aiFollowupSendBtn.textContent = 'Kirim';
+    }
   }
 
   function renderResults(data) {
@@ -1230,6 +1365,7 @@
 
     if (data.aiResult && els.aiResultBox) {
       const ai = data.aiResult;
+      studio.aiSessionId = ai.sessionId || null;
       studio.lastAiMarkdown = ai.markdown || '';
       els.aiResultBox.classList.remove('hidden');
 
@@ -1240,6 +1376,13 @@
       if (ai.usedOcr) pills.push(`<span class="pill pill-success">OCR Scan Otomatis</span>`);
       if (ai.model) pills.push(`<span class="pill">${escapeHtml(ai.model)}</span>`);
       els.aiMetaPills.innerHTML = pills.join('');
+
+      if (ai.exportTranscriptUrl && els.exportAiMdBtn) {
+        els.exportAiMdBtn.href = ai.exportTranscriptUrl;
+        els.exportAiMdBtn.classList.remove('hidden');
+      } else if (els.exportAiMdBtn) {
+        els.exportAiMdBtn.classList.add('hidden');
+      }
 
       if (ai.truncatedForFree) {
         els.aiFreeLimitText.textContent = `Mode Gratis menganalisis ${ai.totalAnalyzedPages} dari ${ai.totalSourcePages} halaman. Upgrade Kompress Pro (Rp 30rb/bln) untuk membaca seluruh dokumen!`;
@@ -1283,8 +1426,19 @@
         els.aiInvoiceTableWrap.classList.add('hidden');
       }
 
-      els.aiMarkdownView.innerHTML = renderSafeMarkdown(ai.markdown || '');
+      els.aiChatThread.innerHTML = '';
+      if (ai.initialPrompt) {
+        appendChatMessage('user', ai.initialPrompt);
+      }
+      appendChatMessage('assistant', ai.markdown || '');
+
+      if (ai.sessionId && els.aiFollowupWrap) {
+        els.aiFollowupWrap.classList.remove('hidden');
+        els.aiFollowupAlert.classList.add('hidden');
+        updateFollowupBadge(ai.remainingFollowups);
+      }
     } else if (els.aiResultBox) {
+      studio.aiSessionId = null;
       els.aiResultBox.classList.add('hidden');
     }
 
@@ -1368,6 +1522,29 @@
   if (els.aiUpgradeBtn) {
     els.aiUpgradeBtn.addEventListener('click', () => {
       if (window.KompressSaas) window.KompressSaas.openPricing();
+    });
+  }
+
+  document.querySelectorAll('[data-ai-starter]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      els.aiQuestionInput.value = chip.dataset.aiStarter;
+      els.aiQuestionInput.focus();
+    });
+  });
+
+  document.querySelectorAll('[data-followup]').forEach((chip) => {
+    chip.addEventListener('click', () => sendAiFollowup(chip.dataset.followup));
+  });
+
+  if (els.aiFollowupSendBtn) {
+    els.aiFollowupSendBtn.addEventListener('click', () => sendAiFollowup());
+  }
+  if (els.aiFollowupInput) {
+    els.aiFollowupInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        sendAiFollowup();
+      }
     });
   }
 

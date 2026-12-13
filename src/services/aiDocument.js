@@ -10,9 +10,14 @@ const pdfTools = require('./pdfTools');
 const execFileAsync = promisify(execFile);
 
 const AI_MODES = {
+  qa: {
+    id: 'qa',
+    label: 'Tanya & Jabarkan Isi PDF',
+    supportsBatch: false,
+  },
   summary: {
     id: 'summary',
-    label: 'Ringkasan Eksekutif',
+    label: 'Bedah Lengkap Dokumen',
     supportsBatch: false,
   },
   invoice: {
@@ -41,7 +46,6 @@ async function detectPdftotext() {
     pdftotextBinCache = 'pdftotext';
     return 'pdftotext';
   } catch (err) {
-    // pdftotext -v writes version to stderr and exits 0 or 99 on some builds
     const out = String(err?.stderr || err?.stdout || '').toLowerCase();
     if (out.includes('pdftotext') || out.includes('poppler')) {
       pdftotextBinCache = 'pdftotext';
@@ -52,9 +56,6 @@ async function detectPdftotext() {
   }
 }
 
-/**
- * Fallback lightweight PDF literal text extraction when pdftotext isn't installed locally
- */
 function fallbackExtractPdfText(buffer) {
   const raw = buffer.toString('latin1');
   const matches = [];
@@ -63,7 +64,7 @@ function fallbackExtractPdfText(buffer) {
   while ((m = regex.exec(raw)) !== null) {
     const cleaned = m[1].replace(/[^\x20-\x7E\u00A0-\u024F]/g, ' ').trim();
     if (cleaned.length >= 2) matches.push(cleaned);
-    if (matches.length > 500) break;
+    if (matches.length > 800) break;
   }
   return matches.join('\n').trim();
 }
@@ -93,7 +94,7 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
       await execFileAsync(
         pdftotext,
         ['-f', '1', '-l', String(analyzedPages), '-layout', inputPath, outPath],
-        { timeout: 60000, maxBuffer: 10 * 1024 * 1024 }
+        { timeout: 60000, maxBuffer: 15 * 1024 * 1024 }
       );
       text = (await fsp.readFile(outPath, 'utf8')).trim();
     } finally {
@@ -108,7 +109,7 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
   if (readableLen < 40) {
     const engines = await pdfTools.detectEngines();
     if (engines.tesseract && (engines.pdftoppm || engines.ghostscript)) {
-      const ocrPages = Math.min(analyzedPages, 10);
+      const ocrPages = Math.min(analyzedPages, 12);
       const ocrResult = await pdfTools.ocrPdf(buffer, {
         lang: 'ind+eng',
         dpi: 180,
@@ -119,11 +120,10 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
     }
   }
 
-  // Clamp characters to keep AI latency fast and within model token limits
-  const maxChars = Math.max(4000, Number(config.ai?.maxChars || 32000));
+  const maxChars = Math.max(8000, Number(config.ai?.maxChars || 60000));
   const charTruncated = text.length > maxChars;
   if (charTruncated) {
-    text = `${text.slice(0, maxChars)}\n\n[... sebagian teks lanjutan dipotong agar proses AI tetap cepat ...]`;
+    text = `${text.slice(0, maxChars)}\n\n[... sebagian teks lanjutan dipotong karena melewati batas karakter ...]`;
   }
 
   return {
@@ -135,9 +135,14 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
   };
 }
 
-function buildPrompt({ mode, language, customQuestion, documents }) {
+function buildPrompt({ mode, language, detailLevel, customQuestion, documents }) {
   const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
   const extraQ = String(customQuestion || '').trim();
+  const isDetailed = detailLevel !== 'brief';
+
+  const depthRule = isDetailed
+    ? `Berikan penjabaran yang LENGKAP, MENDALAM, dan RINCI — JANGAN terlalu singkat! Sertakan semua angka, syarat, ketentuan, daftar formasi/item, tanggal, dan fakta spesifik yang ada di dokumen. Gunakan tabel Markdown (| Kolom | ... |) jika ada daftar data/jadwal/formasi agar mudah dibaca.`
+    : `Tulis ringkasan yang padat namun tetap mempertahankan seluruh angka, syarat, dan tanggal penting.`;
 
   const docsBlock = documents
     .map(
@@ -153,7 +158,7 @@ function buildPrompt({ mode, language, customQuestion, documents }) {
         `Kamu adalah asisten akuntansi & ekstraksi data dokumen yang sangat teliti. ` +
         `Ekstrak data dari dokumen invoice/kwitansi/PO/faktur menjadi JSON valid TANPA markdown fence tambahan. ` +
         `Format JSON wajib berupa objek: ` +
-        `{"rows":[{"file":"nama file","nomor_dokumen":"-","tanggal":"YYYY-MM-DD atau -","vendor":"-","pelanggan":"-","deskripsi_ringkas":"-","mata_uang":"IDR","subtotal":0,"ppn":0,"total":0,"jatuh_tempo":"-","catatan":"-"}],"ringkasan":"Ringkasan singkat dalam ${langName}"}` +
+        `{"rows":[{"file":"nama file","nomor_dokumen":"-","tanggal":"YYYY-MM-DD atau -","vendor":"-","pelanggan":"-","deskripsi_ringkas":"-","mata_uang":"IDR","subtotal":0,"ppn":0,"total":0,"jatuh_tempo":"-","catatan":"-"}],"ringkasan":"Penjabaran lengkap hasil ekstraksi dalam ${langName}"}` +
         `. Pastikan angka subtotal, ppn, total berupa angka murni (tanpa titik pemisah ribuan atau simbol mata uang). Jika ada beberapa dokumen atau beberapa tagihan, masukkan semuanya ke array rows.`,
       user:
         `${docsBlock}\n\n` +
@@ -162,20 +167,36 @@ function buildPrompt({ mode, language, customQuestion, documents }) {
     };
   }
 
+  if (mode === 'qa') {
+    const questionText =
+      extraQ ||
+      'Jabarkan seluruh isi penting dokumen ini secara lengkap dan terstruktur (poin utama, rincian daftar/tabel, syarat & ketentuan, jadwal/tanggal penting, serta hal yang wajib diperhatikan).';
+    return {
+      expectJson: false,
+      system:
+        `Kamu adalah asisten analis dokumen PDF yang sangat teliti, akurat, dan informatif. ` +
+        `Jawab HANYA berdasarkan isi dokumen yang diberikan (jika informasi tidak ada di dokumen, katakan dengan jujur bahwa tidak tercantum di dokumen). ` +
+        `Tulis jawaban dalam ${langName} dengan format Markdown rapi (heading ##, bullet points, bold, dan tabel Markdown bila relevan). ${depthRule}`,
+      user:
+        `Pertanyaan / Permintaan Pengguna:\n"${questionText}"\n\n` +
+        `Jawab dan jabarkan secara menyeluruh berdasarkan dokumen berikut:\n\n${docsBlock}`,
+    };
+  }
+
   if (mode === 'contract') {
     return {
       expectJson: false,
       system:
-        `Kamu adalah analis dokumen hukum & kontrak profesional. Tulis jawaban rapi dalam ${langName} menggunakan format Markdown terstruktur (tanpa basa-basi pembuka).`,
+        `Kamu adalah analis dokumen hukum & kontrak profesional. Tulis jawaban rapi dalam ${langName} menggunakan format Markdown terstruktur. ${depthRule}`,
       user:
-        `Analisis dokumen kontrak/perjanjian/SOP berikut dan susun dengan bagian ini:\n` +
-        `## Ringkasan Dokumen\n` +
-        `## Para Pihak & Peran\n` +
-        `## Tanggal, Durasi & Tenggat Penting\n` +
-        `## Hak & Kewajiban Utama\n` +
-        `## Poin Berisiko / Denda / Perlu Diwaspadai\n` +
-        `## Rekomendasi Sebelum Menyetujui\n` +
-        (extraQ ? `## Jawaban Pertanyaan Khusus\nJawab khusus pertanyaan ini: "${extraQ}"\n\n` : '\n') +
+        `Bedah dokumen kontrak/perjanjian/SOP berikut secara menyeluruh dengan bagian ini:\n` +
+        `## Gambaran Umum Dokumen\n` +
+        `## Para Pihak & Peran Masing-Masing\n` +
+        `## Tanggal, Durasi, Nilai & Tenggat Penting\n` +
+        `## Rincian Hak & Kewajiban Utama\n` +
+        `## Pasal Berisiko, Denda, Penalti & Hal yang Perlu Diwaspadai\n` +
+        `## Rekomendasi & Checklist Sebelum Menyetujui\n` +
+        (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan jawaban lengkap untuk: "${extraQ}"\n\n` : '\n') +
         docsBlock,
     };
   }
@@ -184,30 +205,32 @@ function buildPrompt({ mode, language, customQuestion, documents }) {
     return {
       expectJson: false,
       system:
-        `Kamu adalah tutor akademik yang cerdas dan terstruktur. Tulis catatan belajar dalam ${langName} menggunakan Markdown yang mudah dipahami (tanpa basa-basi pembuka).`,
+        `Kamu adalah tutor akademik yang cerdas dan detail. Tulis catatan belajar dalam ${langName} menggunakan Markdown terstruktur. ${depthRule}`,
       user:
-        `Ubah dokumen berikut menjadi catatan belajar siap pakai dengan struktur:\n` +
-        `## Inti Materi & Tujuan\n` +
-        `## Konsep & Istilah Penting\n` +
-        `## Ringkasan Poin Per Bagian\n` +
-        `## 5 Pertanyaan Kisi-Kisi & Jawaban Singkat\n` +
-        (extraQ ? `## Jawaban Pertanyaan Khusus\nJawab khusus pertanyaan ini: "${extraQ}"\n\n` : '\n') +
+        `Ubah dokumen berikut menjadi catatan belajar lengkap siap pakai:\n` +
+        `## Topik & Tujuan Pembelajaran\n` +
+        `## Konsep, Definisi & Istilah Kunci\n` +
+        `## Penjabaran Lengkap Per Bagian / Bab\n` +
+        `## Rumus, Data, atau Fakta Penting\n` +
+        `## 5 Pertanyaan Kisi-Kisi & Pembahasan Lengkap\n` +
+        (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan jawaban lengkap untuk: "${extraQ}"\n\n` : '\n') +
         docsBlock,
     };
   }
 
-  // Default: summary (Ringkasan Eksekutif)
+  // Default: summary (Bedah Lengkap Dokumen)
   return {
     expectJson: false,
     system:
-      `Kamu adalah asisten eksekutif yang ringkas, akurat, dan terstruktur. Tulis rangkuman dalam ${langName} menggunakan Markdown rapi (tanpa basa-basi pembuka).`,
+      `Kamu adalah analis dokumen profesional yang menjelaskan isi dokumen secara menyeluruh, runtut, dan mudah dipahami. ` +
+      `Tulis hasil dalam ${langName} menggunakan Markdown terstruktur (heading ##, bullet points, bold, dan tabel Markdown jika terdapat banyak rincian/formasi/jadwal). ${depthRule}`,
     user:
-      `Rangkum dokumen berikut secara padat dan siap baca untuk manajemen/operasional:\n` +
-      `## Ringkasan Eksekutif\n(1 paragraf padat inti dokumen)\n` +
-      `## Poin-Poin Utama\n(Bullet points paling penting)\n` +
-      `## Angka, Data & Tanggal Penting\n(Daftar fakta kunci jika ada)\n` +
-      `## Kesimpulan & Tindak Lanjut (Action Items)\n` +
-      (extraQ ? `## Jawaban Pertanyaan Khusus\nJawab khusus pertanyaan ini: "${extraQ}"\n\n` : '\n') +
+      `Bedah dan jabarkan isi dokumen berikut secara lengkap dengan struktur:\n` +
+      `## Ringkasan Menyeluruh\n(Jelaskan konteks, tujuan, dan inti utama dokumen secara jelas)\n` +
+      `## Penjabaran Rinci Per Bagian / Topik\n(Uraikan setiap bagian penting beserta rincian syarat, kualifikasi, item, atau ketentuannya — gunakan tabel bila ada daftar terstruktur)\n` +
+      `## Daftar Angka, Kuota, Biaya & Tanggal Penting\n(Rinci semua angka dan jadwal penting yang muncul di dokumen)\n` +
+      `## Hal Krusial & Tindak Lanjut (Action Items)\n(Poin wajib diperhatikan dan langkah selanjutnya)\n` +
+      (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan secara detail jawaban untuk: "${extraQ}"\n\n` : '\n') +
       docsBlock,
   };
 }
@@ -256,7 +279,6 @@ function buildInvoiceCsv(rows) {
         .join(',')
     );
   }
-  // Prepend UTF-8 BOM so Microsoft Excel opens Indonesian characters & columns cleanly
   return Buffer.from('\uFEFF' + lines.join('\r\n'), 'utf8');
 }
 
@@ -273,7 +295,7 @@ function parseAiJson(rawText) {
 }
 
 function createAiDocumentService(cfg = config, deps = {}) {
-  async function defaultCallAi({ system, user, expectJson }) {
+  async function defaultCallAi({ system, user, history = [], expectJson = false }) {
     const aiCfg = cfg.ai || {};
     if (!aiCfg.configured) {
       throw new Error(
@@ -293,12 +315,21 @@ function createAiDocumentService(cfg = config, deps = {}) {
           model
         )}:generateContent?key=${encodeURIComponent(aiCfg.geminiApiKey)}`;
 
+        const contents = [];
+        for (const h of history) {
+          contents.push({
+            role: h.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: String(h.content || '') }],
+          });
+        }
+        contents.push({ role: 'user', parts: [{ text: user }] });
+
         const body = {
           system_instruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: user }] }],
+          contents,
           generationConfig: {
             temperature: expectJson ? 0.1 : 0.3,
-            maxOutputTokens: 2048,
+            maxOutputTokens: 6144,
             ...(expectJson ? { responseMimeType: 'application/json' } : {}),
           },
         };
@@ -332,15 +363,21 @@ function createAiDocumentService(cfg = config, deps = {}) {
         headers.Authorization = `Bearer ${aiCfg.openaiApiKey}`;
       }
 
+      const messages = [{ role: 'system', content: system }];
+      for (const h of history) {
+        messages.push({
+          role: h.role === 'assistant' ? 'assistant' : 'user',
+          content: String(h.content || ''),
+        });
+      }
+      messages.push({ role: 'user', content: user });
+
       const body = {
         model,
         stream: false,
         temperature: expectJson ? 0.1 : 0.3,
-        max_tokens: 4096,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
+        max_tokens: 6144,
+        messages,
       };
 
       const res = await fetch(url, {
@@ -399,9 +436,13 @@ function createAiDocumentService(cfg = config, deps = {}) {
     } catch (err) {
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
       if (err && (err.name === 'AbortError' || String(err.message || '').toLowerCase().includes('aborted'))) {
-        console.error(`[AI Dokumen] Timeout setelah ${elapsedSec}s pada provider=${aiCfg.provider} model=${aiCfg.provider === 'gemini' ? aiCfg.geminiModel : aiCfg.openaiModel}`);
+        console.error(
+          `[AI Dokumen] Timeout setelah ${elapsedSec}s pada provider=${aiCfg.provider} model=${
+            aiCfg.provider === 'gemini' ? aiCfg.geminiModel : aiCfg.openaiModel
+          }`
+        );
         throw new Error(
-          `Waktu tunggu AI habis (${elapsedSec} detik). Model AI yang dipilih di 9router terlalu lambat merespons — gunakan model non-thinking/flash yang lebih cepat.`
+          `Waktu tunggu AI habis (${elapsedSec} detik). Model AI yang dipilih terlalu lambat merespons — gunakan model non-thinking/flash yang lebih cepat.`
         );
       }
       throw err;
@@ -414,8 +455,9 @@ function createAiDocumentService(cfg = config, deps = {}) {
   const extractText = deps.extractText || extractTextFromPdf;
 
   async function analyzeDocuments(files, options = {}) {
-    const mode = AI_MODES[options.mode] ? options.mode : 'summary';
+    const mode = AI_MODES[options.mode] ? options.mode : 'qa';
     const language = options.language === 'en' ? 'en' : 'id';
+    const detailLevel = options.detailLevel === 'brief' ? 'brief' : 'detailed';
     const maxPages = Math.max(1, Number(options.maxPages || 100));
     const customQuestion = String(options.customQuestion || '').trim();
 
@@ -450,11 +492,16 @@ function createAiDocumentService(cfg = config, deps = {}) {
     const prompt = buildPrompt({
       mode,
       language,
+      detailLevel,
       customQuestion,
       documents: extractedDocs,
     });
 
     const aiRes = await callAi(prompt);
+
+    const combinedContext = extractedDocs
+      .map((d, i) => `=== DOKUMEN ${i + 1}: ${d.filename} (${d.analyzedPages}/${d.totalPages} hal.) ===\n${d.text}`)
+      .join('\n\n');
 
     if (mode === 'invoice') {
       let parsed;
@@ -477,6 +524,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         markdown: summaryMd,
         invoiceRows: rows,
         csvBuffer,
+        combinedContext,
         totalSourcePages,
         totalAnalyzedPages,
         truncated: anyTruncated,
@@ -492,10 +540,38 @@ function createAiDocumentService(cfg = config, deps = {}) {
       markdown: aiRes.text,
       invoiceRows: null,
       csvBuffer: null,
+      combinedContext,
       totalSourcePages,
       totalAnalyzedPages,
       truncated: anyTruncated,
       usedOcr: anyOcr,
+    };
+  }
+
+  async function chatWithDocument({ contextText, question, history = [], language = 'id' }) {
+    const q = String(question || '').trim();
+    if (!q) {
+      throw new Error('Tulis pertanyaan tentang isi PDF terlebih dahulu.');
+    }
+    const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
+    const system =
+      `Kamu adalah asisten bedah dokumen PDF yang sangat teliti dan komunikatif. ` +
+      `Jawab pertanyaan pengguna secara LENGKAP, JELAS, dan MENDALAM dalam ${langName} menggunakan format Markdown rapi (heading, bullet, bold, dan tabel Markdown bila ada daftar data/jadwal/formasi). ` +
+      `Dasarkan seluruh jawaban HANYA pada isi dokumen di bawah ini; jika detail yang ditanyakan tidak ada di dokumen, sampaikan dengan jujur.\n\n` +
+      `ISI DOKUMEN PDF:\n${contextText}`;
+
+    const recentHistory = Array.isArray(history) ? history.slice(-6) : [];
+    const aiRes = await callAi({
+      system,
+      user: q,
+      history: recentHistory,
+      expectJson: false,
+    });
+
+    return {
+      answer: aiRes.text,
+      provider: aiRes.provider,
+      model: aiRes.model,
     };
   }
 
@@ -513,8 +589,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
           : null,
       freeDailyQuota: cfg.ai ? cfg.ai.freeDailyQuota : 1,
       freeMaxPages: cfg.ai ? cfg.ai.freeMaxPages : 5,
+      freeFollowups: cfg.ai ? cfg.ai.freeFollowups : 2,
     }),
     analyzeDocuments,
+    chatWithDocument,
     buildInvoiceCsv,
   };
 }

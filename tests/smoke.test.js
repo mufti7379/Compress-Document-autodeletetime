@@ -368,10 +368,12 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(blockedJson.upgradeRequired, true);
     console.log('✓ [SaaS] Free user gated on Pro tool (403 PRO_REQUIRED) OK');
 
-    // 3b. Freemium Hook AI Dokumen: Free user gets 1st trial OK (capped at freeMaxPages), 2nd attempt -> 429 AI_QUOTA_EXCEEDED!
+    // 3b. Freemium Hook AI Dokumen: Free user gets 1st Q&A trial + 2 follow-ups OK, 3rd follow-up -> 429, 2nd new doc -> 429!
     const fAiFree1 = new FormData();
     fAiFree1.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan.pdf');
-    fAiFree1.append('mode', 'summary');
+    fAiFree1.append('mode', 'qa');
+    fAiFree1.append('detailLevel', 'detailed');
+    fAiFree1.append('customQuestion', 'Jabarkan nomor invoice dan jatuh temponya secara rinci');
     const aiFree1Res = await fetch(`${baseUrl}/api/ai/analyze`, {
       method: 'POST',
       headers: { Cookie: userCookie },
@@ -380,7 +382,32 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(aiFree1Res.status, 200, 'Coba gratis pertama AI Dokumen harus berhasil');
     const aiFree1 = await aiFree1Res.json();
     assert.strictEqual(aiFree1.aiResult.truncatedForFree, true, 'Free user harus dibatasi ke halaman awal');
-    assert.ok(aiFree1.aiResult.markdown.includes('Ringkasan Eksekutif'));
+    assert.ok(aiFree1.aiResult.sessionId, 'Harus mengembalikan sessionId untuk follow-up chat');
+
+    // Follow-up 1 & 2 succeed for Free user
+    for (let k = 1; k <= 2; k += 1) {
+      const chatRes = await fetch(`${baseUrl}/api/ai/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+        body: JSON.stringify({ sessionId: aiFree1.aiResult.sessionId, question: `Pertanyaan lanjutan ${k}` }),
+      });
+      assert.strictEqual(chatRes.status, 200, `Follow-up #${k} harus berhasil`);
+    }
+
+    // Follow-up 3 blocked with AI_FOLLOWUP_LIMIT
+    const chat3Res = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userCookie },
+      body: JSON.stringify({ sessionId: aiFree1.aiResult.sessionId, question: 'Pertanyaan ke-3' }),
+    });
+    assert.strictEqual(chat3Res.status, 429);
+    assert.strictEqual((await chat3Res.json()).code, 'AI_FOLLOWUP_LIMIT');
+
+    // Export full Q&A Markdown transcript
+    const expRes = await fetch(`${baseUrl}${aiFree1.aiResult.exportTranscriptUrl}`);
+    assert.strictEqual(expRes.status, 200);
+    const expMd = await expRes.text();
+    assert.ok(expMd.includes('Pertanyaan lanjutan 1') && expMd.includes('Pertanyaan lanjutan 2'));
 
     const fAiFree2 = new FormData();
     fAiFree2.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'laporan2.pdf');
@@ -392,7 +419,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     });
     assert.strictEqual(aiFree2Res.status, 429, 'Percobaan ke-2 user Free harus kena AI_QUOTA_EXCEEDED');
     assert.strictEqual((await aiFree2Res.json()).code, 'AI_QUOTA_EXCEEDED');
-    console.log('✓ [AI Dokumen] Freemium Hook (1x gratis maks halaman -> 429 Upgrade) OK');
+    console.log('✓ [AI Dokumen] Mode Tanya + Follow-up Chat + Export MD + Freemium Hook OK');
 
     // 4. Midtrans Checkout + Invalid Webhook rejected + Valid SHA-512 Webhook upgrades user to Pro!
     const chkRes = await fetch(`${baseUrl}/api/billing/checkout`, {

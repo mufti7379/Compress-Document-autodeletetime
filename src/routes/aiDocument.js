@@ -45,23 +45,59 @@ async function persistAiFiles(storage, items) {
 function createAiDocumentRouter({ aiService, storage, upload, config, db, authMiddleware }) {
   const router = express.Router();
 
+  // Ephemeral in-memory AI chat sessions (auto-expired after cleanupTtlMs, max 100 active)
+  const sessions = new Map();
+
+  function pruneSessions() {
+    const now = Date.now();
+    for (const [id, s] of sessions.entries()) {
+      if (now > s.expiresAt) sessions.delete(id);
+    }
+    if (sessions.size > 100) {
+      const oldestKey = sessions.keys().next().value;
+      if (oldestKey) sessions.delete(oldestKey);
+    }
+  }
+
+  function buildFullConversationMarkdown(session) {
+    const lines = [
+      `# Hasil Analisis & Tanya Jawab AI — ${session.filename}`,
+      '',
+      `- **Mode:** ${session.modeLabel}`,
+      `- **Halaman Dianalisis:** ${session.totalAnalyzedPages} / ${session.totalSourcePages}`,
+      '',
+      '---',
+      '',
+    ];
+
+    for (const turn of session.messages) {
+      if (turn.role === 'user') {
+        lines.push(`## Pertanyaan`, '', `> ${turn.content}`, '');
+      } else {
+        lines.push(turn.content, '', '---', '');
+      }
+    }
+    return lines.join('\n');
+  }
+
   router.post(
     '/analyze',
     upload.array('files', config.maxBatchFiles),
     async (req, res) => {
       try {
+        pruneSessions();
         const files = req.files || [];
         if (files.length === 0) {
           return res.status(400).json({ error: 'Unggah minimal 1 dokumen PDF terlebih dahulu.' });
         }
 
-        const mode = ['summary', 'invoice', 'contract', 'study'].includes(req.body.mode)
+        const mode = ['qa', 'summary', 'invoice', 'contract', 'study'].includes(req.body.mode)
           ? req.body.mode
-          : 'summary';
+          : 'qa';
         const language = req.body.language === 'en' ? 'en' : 'id';
+        const detailLevel = req.body.detailLevel === 'brief' ? 'brief' : 'detailed';
         const customQuestion = String(req.body.customQuestion || '').trim();
 
-        // Freemium Hook enforcement
         const enforce = config.saas && config.saas.enforcePlans;
         const isPro = Boolean(req.isPro);
 
@@ -85,11 +121,10 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             return res.status(429).json({
               code: 'AI_QUOTA_EXCEEDED',
               upgradeRequired: true,
-              error: `Kuota coba gratis AI Dokumen (${freeLimit}×/hari) sudah terpakai. Upgrade ke Kompress Pro untuk analisis tak terbatas hingga 100 halaman & batch invoice!`,
+              error: `Kuota coba gratis AI Dokumen (${freeLimit}×/hari) sudah terpakai. Upgrade ke Kompress Pro untuk analisis tak terbatas hingga 100 halaman & tanya jawab tanpa batas!`,
             });
           }
         } else if (enforce && isPro && authMiddleware) {
-          // Pro users still obey their generous daily quota
           const usedToday = await db.countDailyUsage({
             userId: req.user ? req.user.id : null,
             clientIp: req.clientIp || '',
@@ -115,11 +150,42 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         const analysis = await aiService.analyzeDocuments(targetFiles, {
           mode,
           language,
+          detailLevel,
           maxPages,
           customQuestion,
         });
 
-        const baseName = storage.sanitizeBaseName(targetFiles[0].originalname);
+        // Create interactive follow-up Q&A session for this document
+        const sessionId = crypto.randomUUID();
+        const ttlMs = config.cleanupTtlMs || 30 * 60 * 1000;
+        const initialUserPrompt =
+          customQuestion ||
+          (mode === 'qa'
+            ? 'Jabarkan seluruh isi penting dokumen ini secara lengkap.'
+            : `${analysis.modeLabel}`);
+
+        const sessionObj = {
+          sessionId,
+          ownerUserId: req.user ? req.user.id : null,
+          ownerIp: req.clientIp || '',
+          filename: targetFiles.map((f) => f.originalname).join(', '),
+          baseName: storage.sanitizeBaseName(targetFiles[0].originalname),
+          mode,
+          modeLabel: analysis.modeLabel,
+          language,
+          contextText: analysis.combinedContext,
+          totalSourcePages: analysis.totalSourcePages,
+          totalAnalyzedPages: analysis.totalAnalyzedPages,
+          followupCount: 0,
+          messages: [
+            { role: 'user', content: initialUserPrompt },
+            { role: 'assistant', content: analysis.markdown },
+          ],
+          expiresAt: Date.now() + ttlMs,
+        };
+        sessions.set(sessionId, sessionObj);
+
+        const baseName = sessionObj.baseName;
         const outputs = [];
 
         if (mode === 'invoice' && analysis.csvBuffer) {
@@ -137,7 +203,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           baseName: `${baseName}-ai-${mode}`,
           extension: '.md',
           mimeType: 'text/markdown; charset=utf-8',
-          detail: `${analysis.modeLabel} (Markdown / Teks)`,
+          detail: `${analysis.modeLabel} (Markdown)`,
         });
 
         const persisted = await persistAiFiles(storage, outputs);
@@ -156,15 +222,18 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         }
 
         const truncatedForFree = Boolean(!isPro && analysis.totalSourcePages > maxPages);
+        const freeFollowups = config.ai?.freeFollowups ?? 2;
 
         return res.json({
           ...persisted,
           storage: storage.getInfo(),
           aiResult: {
+            sessionId,
             mode: analysis.mode,
             modeLabel: analysis.modeLabel,
             provider: analysis.provider,
             model: analysis.model,
+            initialPrompt: initialUserPrompt,
             markdown: analysis.markdown,
             invoiceRows: analysis.invoiceRows,
             totalSourcePages: analysis.totalSourcePages,
@@ -172,6 +241,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             usedOcr: analysis.usedOcr,
             truncatedForFree,
             freeMaxPages: maxPages,
+            remainingFollowups: isPro ? null : freeFollowups,
+            exportTranscriptUrl: `/api/ai/export/${sessionId}`,
           },
         });
       } catch (err) {
@@ -179,6 +250,83 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       }
     }
   );
+
+  // Follow-up interactive Q&A on an already-uploaded PDF session (no re-upload!)
+  router.post('/chat', async (req, res) => {
+    try {
+      pruneSessions();
+      const sessionId = String(req.body.sessionId || '').trim();
+      const question = String(req.body.question || '').trim();
+
+      if (!sessionId || !sessions.has(sessionId)) {
+        return res.status(404).json({
+          error: 'Sesi tanya jawab dokumen sudah kedaluwarsa. Unggah ulang PDF untuk memulai sesi baru.',
+        });
+      }
+      if (!question) {
+        return res.status(400).json({ error: 'Ketik pertanyaan Anda terlebih dahulu.' });
+      }
+
+      const session = sessions.get(sessionId);
+      const isOwner =
+        (session.ownerUserId && req.user && session.ownerUserId === req.user.id) ||
+        (!session.ownerUserId && session.ownerIp === (req.clientIp || '')) ||
+        (req.user && req.user.role === 'admin');
+
+      if (!isOwner) {
+        return res.status(403).json({ error: 'Akses sesi dokumen tidak diizinkan.' });
+      }
+
+      const enforce = config.saas && config.saas.enforcePlans;
+      const isPro = Boolean(req.isPro);
+      const freeFollowups = config.ai?.freeFollowups ?? 2;
+
+      if (enforce && !isPro && session.followupCount >= freeFollowups) {
+        return res.status(429).json({
+          code: 'AI_FOLLOWUP_LIMIT',
+          upgradeRequired: true,
+          error: `Batas pertanyaan lanjutan gratis (${freeFollowups}×) tercapai. Upgrade ke Kompress Pro untuk tanya jawab tanpa batas pada seluruh dokumen!`,
+        });
+      }
+
+      const reply = await aiService.chatWithDocument({
+        contextText: session.contextText,
+        question,
+        history: session.messages,
+        language: session.language,
+      });
+
+      session.followupCount += 1;
+      session.messages.push({ role: 'user', content: question });
+      session.messages.push({ role: 'assistant', content: reply.answer });
+
+      return res.json({
+        sessionId,
+        question,
+        answer: reply.answer,
+        provider: reply.provider,
+        model: reply.model,
+        remainingFollowups: isPro ? null : Math.max(0, freeFollowups - session.followupCount),
+        exportTranscriptUrl: `/api/ai/export/${sessionId}`,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Gagal menjawab pertanyaan.' });
+    }
+  });
+
+  // Export complete Q&A + detailed breakdown as downloadable Markdown (.md)
+  router.get('/export/:sessionId', (req, res) => {
+    pruneSessions();
+    const session = sessions.get(req.params.sessionId);
+    if (!session) {
+      return res.status(404).json({ error: 'Sesi dokumen tidak ditemukan atau sudah kedaluwarsa.' });
+    }
+    const md = buildFullConversationMarkdown(session);
+    const filename = `${session.baseName}-tanya-jawab-ai.md`;
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', storage.buildContentDisposition(filename));
+    return res.send(md);
+  });
 
   return router;
 }
