@@ -119,11 +119,11 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
     }
   }
 
-  // Clamp characters to stay safe within token budgets (~75k chars ≈ ~18k tokens)
-  const maxChars = 75000;
+  // Clamp characters to keep AI latency fast and within model token limits
+  const maxChars = Math.max(4000, Number(config.ai?.maxChars || 32000));
   const charTruncated = text.length > maxChars;
   if (charTruncated) {
-    text = `${text.slice(0, maxChars)}\n\n[... teks dipotong karena dokumen sangat panjang ...]`;
+    text = `${text.slice(0, maxChars)}\n\n[... sebagian teks lanjutan dipotong agar proses AI tetap cepat ...]`;
   }
 
   return {
@@ -281,8 +281,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
       );
     }
 
+    const timeoutMs = Math.max(15000, Number(aiCfg.timeoutMs || 170000));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const startedAt = Date.now();
 
     try {
       if (aiCfg.provider === 'gemini') {
@@ -296,6 +298,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
           contents: [{ role: 'user', parts: [{ text: user }] }],
           generationConfig: {
             temperature: expectJson ? 0.1 : 0.3,
+            maxOutputTokens: 2048,
             ...(expectJson ? { responseMimeType: 'application/json' } : {}),
           },
         };
@@ -332,6 +335,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       const body = {
         model,
         temperature: expectJson ? 0.1 : 0.3,
+        max_tokens: 2048,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -363,6 +367,15 @@ function createAiDocumentService(cfg = config, deps = {}) {
       const text = (data?.choices?.[0]?.message?.content || '').trim();
       if (!text) throw new Error('AI API tidak mengembalikan teks hasil.');
       return { text, provider: 'openai', model };
+    } catch (err) {
+      const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+      if (err && (err.name === 'AbortError' || String(err.message || '').toLowerCase().includes('aborted'))) {
+        console.error(`[AI Dokumen] Timeout setelah ${elapsedSec}s pada provider=${aiCfg.provider} model=${aiCfg.provider === 'gemini' ? aiCfg.geminiModel : aiCfg.openaiModel}`);
+        throw new Error(
+          `Waktu tunggu AI habis (${elapsedSec} detik). Model AI yang dipilih di 9router terlalu lambat merespons — gunakan model non-thinking/flash yang lebih cepat.`
+        );
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

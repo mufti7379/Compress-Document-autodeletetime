@@ -168,6 +168,8 @@ const config = {
     openaiApiKey,
     openaiModel,
     baseUrl: aiBaseUrl,
+    timeoutMs: parsePositiveInt(process.env.AI_TIMEOUT_MS, 170000),
+    maxChars: parsePositiveInt(process.env.AI_MAX_CHARS, 32000),
     freeDailyQuota: parsePositiveInt(process.env.AI_FREE_DAILY_QUOTA, 1),
     freeMaxPages: parsePositiveInt(process.env.AI_FREE_MAX_PAGES, 5),
     proMaxPages: parsePositiveInt(process.env.AI_PRO_MAX_PAGES, 100),
