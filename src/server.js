@@ -546,7 +546,8 @@ function createApp(options = {}) {
         return res.status(404).json({ error: 'File tidak ditemukan.' });
       }
 
-      const action = await storage.getDownloadAction(jobId, fileEntry, meta);
+      const forceStream = req.query.stream === '1' || req.query.stream === 'true';
+      const action = await storage.getDownloadAction(jobId, fileEntry, meta, { forceStream });
       if (!action) {
         return res.status(404).json({ error: 'File sudah dihapus atau kedaluwarsa.' });
       }

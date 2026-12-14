@@ -774,7 +774,12 @@ async function signPdf(pdfBuffer, signatureBuffer, options = {}) {
   }
 
   const normalizedPng = await sharp(signatureBuffer, { failOn: 'none' }).png().toBuffer();
-  const doc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  const src = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  // Copy pages into a brand-new clean PDF so source digital-signature/permission flags never lock output
+  const doc = await PDFDocument.create();
+  const copiedPages = await doc.copyPages(src, src.getPageIndices());
+  for (const cp of copiedPages) doc.addPage(cp);
+
   const sigImg = await doc.embedPng(normalizedPng);
   const font = await doc.embedFont(StandardFonts.Helvetica);
 

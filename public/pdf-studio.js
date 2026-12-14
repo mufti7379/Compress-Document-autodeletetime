@@ -1652,10 +1652,39 @@
       info.append(name, meta);
 
       const dlBtn = document.createElement('a');
-      dlBtn.href = file.downloadUrl;
+      const streamUrl = file.downloadUrl
+        ? `${file.downloadUrl}${file.downloadUrl.includes('?') ? '&' : '?'}stream=1`
+        : '#';
+      dlBtn.href = streamUrl;
       dlBtn.className = 'btn btn-primary btn-sm';
       dlBtn.setAttribute('download', file.outputName || '');
       dlBtn.textContent = 'Unduh';
+      dlBtn.addEventListener('click', async (ev) => {
+        if (!file.downloadUrl) return;
+        ev.preventDefault();
+        const origTxt = dlBtn.textContent;
+        dlBtn.textContent = 'Mengunduh...';
+        try {
+          const resp = await fetch(streamUrl, { credentials: 'include' });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => ({}));
+            throw new Error(errJson.error || `Gagal mengunduh file (HTTP ${resp.status}).`);
+          }
+          const blob = await resp.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const tmp = document.createElement('a');
+          tmp.href = blobUrl;
+          tmp.download = file.outputName || 'hasil.pdf';
+          document.body.appendChild(tmp);
+          tmp.click();
+          tmp.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        } catch (err) {
+          showAlert(err.message || 'Gagal mengunduh file.');
+        } finally {
+          dlBtn.textContent = origTxt;
+        }
+      });
 
       li.append(thumb, info, dlBtn);
       els.resultsList.appendChild(li);

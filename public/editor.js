@@ -1801,12 +1801,20 @@ async function saveEditedPdf() {
 
     const saved = data.files && data.files[0];
     if (saved && saved.downloadUrl) {
+      const streamUrl = `${saved.downloadUrl}${saved.downloadUrl.includes('?') ? '&' : '?'}stream=1`;
+      const dlResp = await fetch(streamUrl, { credentials: 'include' });
+      if (!dlResp.ok) {
+        throw new Error(`PDF tersimpan, tetapi gagal mengunduh (HTTP ${dlResp.status}).`);
+      }
+      const pdfBlob = await dlResp.blob();
+      const blobUrl = URL.createObjectURL(pdfBlob);
       const a = document.createElement('a');
-      a.href = saved.downloadUrl;
+      a.href = blobUrl;
       a.download = saved.outputName || 'dokumen-edited.pdf';
       document.body.appendChild(a);
       a.click();
       a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     }
 
     state.dirty = false;

@@ -666,13 +666,23 @@ async function saveAndDownload(qualityMode) {
     }
 
     if (data.file && data.file.downloadUrl) {
+      const streamUrl = `${data.file.downloadUrl}${data.file.downloadUrl.includes('?') ? '&' : '?'}stream=1`;
+      const dlResp = await fetch(streamUrl, { credentials: 'include' });
+      if (!dlResp.ok) {
+        throw new Error(`Gambar tersimpan, tetapi gagal mengunduh (HTTP ${dlResp.status}).`);
+      }
+      const imgBlob = await dlResp.blob();
+      const blobUrl = URL.createObjectURL(imgBlob);
       const a = document.createElement('a');
-      a.href = data.file.downloadUrl;
+      a.href = blobUrl;
       a.download = data.file.outputName || 'hasil-nobg.png';
       document.body.appendChild(a);
       a.click();
       a.remove();
-      els.saveNote.textContent = `✓ Berhasil diunduh: ${data.file.outputName} · ${data.file.detail} (${formatBytes(data.file.size)})`;
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+      els.saveNote.innerHTML =
+        `✓ Berhasil diunduh: <strong>${data.file.outputName}</strong> · ${data.file.detail} (${formatBytes(data.file.size)}) — ` +
+        `<a href="${streamUrl}" download="${data.file.outputName}">Unduh ulang jika belum otomatis</a>`;
     }
     if (window.KompressSaas) window.KompressSaas.refreshSession();
   } catch (err) {

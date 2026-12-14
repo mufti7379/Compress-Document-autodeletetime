@@ -314,10 +314,10 @@ function createStorage(cfg = config, deps = {}) {
     }
   }
 
-  async function getDownloadAction(jobId, fileEntry, meta) {
+  async function getDownloadAction(jobId, fileEntry, meta, options = {}) {
     if (!isValidJobId(jobId)) return null;
 
-    if (!isR2 || cfg.r2.downloadMode === 'proxy') {
+    if (!isR2 || options.forceStream || cfg.r2.downloadMode === 'proxy') {
       const stream = await openOutputStream(jobId, fileEntry.storedFilename);
       if (!stream) return null;
       return { mode: 'stream', stream };
