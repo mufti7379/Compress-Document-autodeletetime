@@ -1102,9 +1102,16 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
 
       if (ann.bgColor && ann.bgColor !== 'transparent') {
         const maxLineW = Math.max(...lines.map((ln) => font.widthOfTextAtSize(ln || ' ', fontSize)));
-        const boxW = (maxLineW + 8) / Math.max(1, dispW);
-        const boxH = (lines.length * lineHeight + 4) / Math.max(1, dispH);
-        const bgRect = mapRect(ann.x, ann.y, boxW, boxH);
+        const textBoxW = (maxLineW + 10) / Math.max(1, dispW);
+        const textBoxH = (lines.length * lineHeight + 6) / Math.max(1, dispH);
+        const boxW = Math.max(textBoxW, Number(ann.bgW || 0));
+        const boxH = Math.max(textBoxH, Number(ann.bgH || 0));
+        const bgRect = mapRect(
+          Math.max(0, clamp01(ann.x) - 0.002),
+          Math.max(0, clamp01(ann.y) - 0.002),
+          boxW + 0.004,
+          boxH + 0.004
+        );
         page.drawRectangle({
           x: bgRect.x,
           y: bgRect.y,

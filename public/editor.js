@@ -3,9 +3,10 @@ import * as pdfjsLib from '/vendor/pdfjs/pdf.min.mjs';
 pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
 
 const TOOL_HINTS = {
+  'edit-text': 'Mode Edit Teks PDF: Klik langsung tulisan mana pun pada PDF untuk mengedit & menggantinya (atau klik area kosong untuk menambah teks baru).',
   hand: 'Mode Hand: Seret layar untuk menggeser halaman PDF.',
-  select: 'Mode Select: Klik elemen untuk memindah, ubah ukuran sudut kanan bawah, atau tekan Delete.',
-  text: 'Mode Type Text: Klik di mana saja pada halaman untuk mengetik teks baru (aktifkan BG untuk menimpa teks lama).',
+  select: 'Mode Select: Klik elemen untuk memindah, klik 2× teks untuk mengedit ulang, atau tekan Delete untuk menghapus.',
+  text: 'Mode Type Text: Klik di mana saja pada halaman untuk mengetik teks baru.',
   whiteout: 'Mode Erase / Whiteout: Seret kotak untuk menutupi tulisan/bagian lama pada PDF.',
   highlight: 'Mode Highlight: Seret area pada teks untuk menyorot (stabilo).',
   draw: 'Mode Draw: Tahan & geser mouse untuk menggambar coretan bebas.',
@@ -23,12 +24,13 @@ const state = {
   pageWidthPx: 0,
   pageHeightPx: 0,
 
-  activeTool: 'select',
+  activeTool: 'edit-text',
+  editingAnnId: null,
   color: '#0f172a',
   fontSize: 14,
   bold: false,
   italic: false,
-  textBgWhite: false,
+  textBgWhite: true,
 
   annotations: [], // [{ id, pageId, type, ... }]
   selectedId: null,
@@ -85,6 +87,7 @@ const els = {
   stageWrap: document.getElementById('edStageWrap'),
   pageContainer: document.getElementById('edPageContainer'),
   pdfCanvas: document.getElementById('edPdfCanvas'),
+  pdfTextLayer: document.getElementById('edPdfTextLayer'),
   vectorLayer: document.getElementById('edVectorLayer'),
   overlayLayer: document.getElementById('edOverlayLayer'),
 
@@ -256,17 +259,21 @@ function syncUiState() {
 }
 
 function setActiveTool(tool) {
+  commitActiveTextEditor();
   state.activeTool = tool;
   els.toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.edTool === tool));
   els.toolHint.textContent = TOOL_HINTS[tool] || '';
   els.viewport.classList.toggle('tool-hand', tool === 'hand');
   els.overlayLayer.className = `ed-overlay-layer mode-${tool}`;
+  if (els.pdfTextLayer) {
+    els.pdfTextLayer.classList.toggle('active', tool === 'edit-text');
+  }
 
-  // Sensible default colors when switching to highlight or whiteout
+  // Sensible default colors when switching to highlight or text
   if (tool === 'highlight' && els.colorInput.value === '#0f172a') {
     state.color = '#fde047';
     els.colorInput.value = '#fde047';
-  } else if (tool === 'text' && els.colorInput.value === '#fde047') {
+  } else if ((tool === 'text' || tool === 'edit-text') && els.colorInput.value === '#fde047') {
     state.color = '#0f172a';
     els.colorInput.value = '#0f172a';
   }
@@ -356,9 +363,125 @@ async function renderActivePage() {
     if (err && err.name !== 'RenderingCancelledException') throw err;
   }
 
+  await renderPdfTextHitboxes(pdfPage, viewport);
   renderAnnotations();
   highlightActiveThumb();
   syncUiState();
+}
+
+/**
+ * Extract native PDF text lines from PDF.js so users can click ANY existing text
+ * on the PDF to edit & replace it cleanly (just like desktop PDF editors!).
+ */
+async function renderPdfTextHitboxes(pdfPage, viewport) {
+  if (!els.pdfTextLayer) return;
+  els.pdfTextLayer.innerHTML = '';
+  els.pdfTextLayer.classList.toggle('active', state.activeTool === 'edit-text');
+
+  try {
+    const tc = await pdfPage.getTextContent();
+    const rawItems = [];
+    for (const item of tc.items || []) {
+      const str = String(item.str || '');
+      if (!str.trim()) continue;
+      const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+      const fontH = Math.max(8, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
+      const wPx = Math.max(8, (item.width || 0) * viewport.scale);
+      const xPx = tx[4];
+      const yPx = tx[5] - fontH * 0.88;
+      rawItems.push({
+        text: str,
+        x: xPx,
+        y: yPx,
+        w: wPx,
+        h: fontH * 1.22,
+        fontH,
+        baseline: tx[5],
+      });
+    }
+
+    // Group horizontal spans that sit on the same line and close together into editable phrases
+    rawItems.sort((a, b) => Math.round(a.baseline / 4) - Math.round(b.baseline / 4) || a.x - b.x);
+    const merged = [];
+    for (const it of rawItems) {
+      const prev = merged[merged.length - 1];
+      const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(4, prev.fontH * 0.35);
+      const gap = prev ? it.x - (prev.x + prev.w) : 999;
+      if (sameLine && gap >= -6 && gap <= Math.max(18, prev.fontH * 1.6)) {
+        prev.text += (gap > prev.fontH * 0.18 && !prev.text.endsWith(' ') && !it.text.startsWith(' ') ? ' ' : '') + it.text;
+        const right = Math.max(prev.x + prev.w, it.x + it.w);
+        prev.x = Math.min(prev.x, it.x);
+        prev.w = right - prev.x;
+        prev.y = Math.min(prev.y, it.y);
+        prev.h = Math.max(prev.h, it.h);
+        prev.fontH = Math.max(prev.fontH, it.fontH);
+      } else {
+        merged.push({ ...it });
+      }
+    }
+
+    const pageW = Math.max(1, viewport.width);
+    const pageH = Math.max(1, viewport.height);
+
+    for (const blk of merged) {
+      const div = document.createElement('div');
+      div.className = 'ed-pdf-text-hit';
+      const nx = clamp01(blk.x / pageW);
+      const ny = clamp01(blk.y / pageH);
+      const nw = Math.min(1 - nx, Math.max(0.02, blk.w / pageW));
+      const nh = Math.min(1 - ny, Math.max(0.014, blk.h / pageH));
+
+      div.style.left = `${nx * 100}%`;
+      div.style.top = `${ny * 100}%`;
+      div.style.width = `${nw * 100}%`;
+      div.style.height = `${nh * 100}%`;
+      div.title = `Klik untuk edit: "${blk.text.slice(0, 60)}"`;
+
+      div.addEventListener('click', (e) => {
+        if (state.activeTool !== 'edit-text') return;
+        e.stopPropagation();
+        const pageId = state.pages[state.currentPageIdx]?.id;
+        if (!pageId) return;
+
+        // Create a white-backed replacement text annotation right on top of the original PDF text!
+        const ann = {
+          id: genId(),
+          pageId,
+          type: 'text',
+          x: nx,
+          y: ny,
+          bgW: nw,
+          bgH: nh,
+          text: blk.text.trim(),
+          fontSizeRatio: Math.max(0.009, Math.min(0.08, (blk.fontH * 0.92) / pageH)),
+          color: '#0f172a',
+          bold: false,
+          italic: false,
+          bgColor: '#ffffff',
+        };
+        state.annotations.push(ann);
+        state.selectedId = ann.id;
+        openFloatingTextEditor(ann, { isNew: true });
+      });
+
+      els.pdfTextLayer.appendChild(div);
+    }
+
+    // Clicking blank space in edit-text mode drops a brand-new text box cleanly!
+    els.pdfTextLayer.onclick = (e) => {
+      if (state.activeTool !== 'edit-text' || e.target !== els.pdfTextLayer) return;
+      if (state.editingAnnId) {
+        commitActiveTextEditor();
+        return;
+      }
+      const rect = els.pdfTextLayer.getBoundingClientRect();
+      const nx = clamp01((e.clientX - rect.left) / rect.width);
+      const ny = clamp01((e.clientY - rect.top) / rect.height);
+      createAndEditNewText(nx, ny);
+    };
+  } catch (err) {
+    console.warn('Gagal membangun text hitbox PDF:', err);
+  }
 }
 
 async function fitToWidth() {
@@ -519,6 +642,9 @@ function renderAnnotations() {
       img.alt = ann.type;
       el.appendChild(img);
     } else if (ann.type === 'text') {
+      if (state.editingAnnId === ann.id) {
+        continue; // Rendered by the rock-solid floating textarea editor instead
+      }
       el.classList.add('ed-ann-text');
       const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
       el.style.fontSize = `${pxSize}px`;
@@ -528,10 +654,18 @@ function renderAnnotations() {
       if (ann.bgColor && ann.bgColor !== 'transparent') {
         el.style.backgroundColor = ann.bgColor;
       }
+      if (ann.bgW) el.style.minWidth = `${ann.bgW * state.pageWidthPx}px`;
+      if (ann.bgH) el.style.minHeight = `${ann.bgH * state.pageHeightPx}px`;
       el.textContent = ann.text || 'Teks baru';
       el.addEventListener('dblclick', (e) => {
         e.stopPropagation();
-        startInlineTextEdit(el, ann);
+        openFloatingTextEditor(ann, { isNew: false });
+      });
+      el.addEventListener('click', (e) => {
+        if (state.activeTool === 'edit-text') {
+          e.stopPropagation();
+          openFloatingTextEditor(ann, { isNew: false });
+        }
       });
     }
 
@@ -546,37 +680,164 @@ function renderAnnotations() {
 
     els.overlayLayer.appendChild(el);
   }
+
+  // Keep active floating text editor mounted on top if currently editing
+  if (state.editingAnnId) {
+    const activeAnn = list.find((a) => a.id === state.editingAnnId);
+    if (activeAnn) mountFloatingTextEditorDom(activeAnn);
+  }
 }
 
-function startInlineTextEdit(el, ann) {
-  el.contentEditable = 'true';
-  el.focus();
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const sel = window.getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
+let activeFloatCleanup = null;
 
-  const finish = () => {
-    el.contentEditable = 'false';
-    const val = el.innerText.trimEnd();
-    if (!val) {
+function commitActiveTextEditor() {
+  if (typeof activeFloatCleanup === 'function') {
+    activeFloatCleanup(true);
+  }
+}
+
+function createAndEditNewText(nx, ny) {
+  const pageId = state.pages[state.currentPageIdx]?.id;
+  if (!pageId) return;
+  const ann = {
+    id: genId(),
+    pageId,
+    type: 'text',
+    x: nx,
+    y: ny,
+    text: '',
+    fontSizeRatio: Math.max(0.01, (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx)),
+    color: state.color,
+    bold: state.bold,
+    italic: state.italic,
+    bgColor: state.textBgWhite ? '#ffffff' : 'transparent',
+  };
+  state.annotations.push(ann);
+  state.selectedId = ann.id;
+  openFloatingTextEditor(ann, { isNew: true });
+}
+
+function openFloatingTextEditor(ann, { isNew = false } = {}) {
+  commitActiveTextEditor();
+  state.editingAnnId = ann.id;
+  state.selectedId = ann.id;
+  renderAnnotations();
+  syncUiState();
+
+  // Focus reliably AFTER any pending mouseup/click event completes so browser NEVER steals focus!
+  setTimeout(() => {
+    const ta = els.overlayLayer.querySelector('.ed-float-textarea');
+    if (ta) {
+      ta.focus();
+      if (isNew && ta.value) ta.select();
+      else ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  }, 15);
+}
+
+function mountFloatingTextEditorDom(ann) {
+  const wrap = document.createElement('div');
+  wrap.className = 'ed-float-editor';
+  wrap.style.left = `${Math.min(78, ann.x * 100)}%`;
+  wrap.style.top = `${Math.max(0, ann.y * 100 - 4)}%`;
+  if (ann.bgW) wrap.style.width = `${Math.max(180, ann.bgW * state.pageWidthPx + 24)}px`;
+
+  // Block all pointer events from bubbling to canvas/pdfTextLayer
+  ['mousedown', 'mouseup', 'click'].forEach((evName) => {
+    wrap.addEventListener(evName, (e) => e.stopPropagation());
+  });
+
+  const bar = document.createElement('div');
+  bar.className = 'ed-float-bar';
+
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'ed-float-ok';
+  okBtn.textContent = '✓ Selesai';
+
+  const smallerBtn = document.createElement('button');
+  smallerBtn.type = 'button';
+  smallerBtn.textContent = 'A−';
+  smallerBtn.title = 'Perkecil huruf';
+
+  const biggerBtn = document.createElement('button');
+  biggerBtn.type = 'button';
+  biggerBtn.textContent = 'A+';
+  biggerBtn.title = 'Perbesar huruf';
+
+  const boldBtn = document.createElement('button');
+  boldBtn.type = 'button';
+  boldBtn.textContent = 'B';
+  boldBtn.title = 'Tebal (Bold)';
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'ed-float-del';
+  delBtn.textContent = '🗑';
+  delBtn.title = 'Hapus teks';
+
+  bar.append(okBtn, smallerBtn, biggerBtn, boldBtn, delBtn);
+
+  const ta = document.createElement('textarea');
+  ta.className = 'ed-float-textarea';
+  ta.placeholder = 'Ketik teks di sini...';
+  ta.value = ann.text || '';
+  const pxSize = Math.max(10, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
+  ta.style.fontSize = `${pxSize}px`;
+  ta.style.color = ann.color || '#0f172a';
+  ta.style.fontWeight = ann.bold ? '700' : '400';
+  ta.style.fontStyle = ann.italic ? 'italic' : 'normal';
+  ta.rows = Math.max(1, (ann.text || '').split('\n').length);
+
+  const finalize = (saveChanges) => {
+    activeFloatCleanup = null;
+    state.editingAnnId = null;
+    if (!saveChanges) {
       state.annotations = state.annotations.filter((a) => a.id !== ann.id);
       if (state.selectedId === ann.id) state.selectedId = null;
     } else {
-      ann.text = val;
+      const val = ta.value.trimEnd();
+      if (!val) {
+        state.annotations = state.annotations.filter((a) => a.id !== ann.id);
+        if (state.selectedId === ann.id) state.selectedId = null;
+      } else {
+        ann.text = val;
+      }
     }
     pushHistory();
     renderAnnotations();
+    syncUiState();
   };
 
-  el.addEventListener('blur', finish, { once: true });
-  el.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      el.blur();
+  activeFloatCleanup = finalize;
+
+  okBtn.addEventListener('click', () => finalize(true));
+  delBtn.addEventListener('click', () => finalize(false));
+  smallerBtn.addEventListener('click', () => {
+    ann.fontSizeRatio = Math.max(0.008, (ann.fontSizeRatio || 0.017) * 0.88);
+    ta.style.fontSize = `${Math.max(10, ann.fontSizeRatio * state.pageHeightPx)}px`;
+    ta.focus();
+  });
+  biggerBtn.addEventListener('click', () => {
+    ann.fontSizeRatio = Math.min(0.1, (ann.fontSizeRatio || 0.017) * 1.14);
+    ta.style.fontSize = `${Math.max(10, ann.fontSizeRatio * state.pageHeightPx)}px`;
+    ta.focus();
+  });
+  boldBtn.addEventListener('click', () => {
+    ann.bold = !ann.bold;
+    ta.style.fontWeight = ann.bold ? '700' : '400';
+    ta.focus();
+  });
+
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
+      e.preventDefault();
+      finalize(true);
     }
   });
+
+  wrap.append(bar, ta);
+  els.overlayLayer.appendChild(wrap);
 }
 
 function onAnnMouseDown(e, ann, el, resizable) {
@@ -696,6 +957,7 @@ els.overlayLayer.addEventListener('mousedown', (e) => {
   }
 
   if (tool === 'select') {
+    if (state.editingAnnId) commitActiveTextEditor();
     state.selectedId = null;
     renderAnnotations();
     syncUiState();
@@ -707,28 +969,13 @@ els.overlayLayer.addEventListener('mousedown', (e) => {
   const ny = clamp01((e.clientY - rect.top) / rect.height);
   const pageId = state.pages[state.currentPageIdx].id;
 
-  // Type Text — instant inline editor right where clicked!
+  // Type Text — rock-solid floating textarea right where clicked (never loses focus on mouseup!)
   if (tool === 'text') {
-    const ann = {
-      id: genId(),
-      pageId,
-      type: 'text',
-      x: nx,
-      y: ny,
-      text: 'Ketik teks...',
-      fontSizeRatio: (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx),
-      color: state.color,
-      bold: state.bold,
-      italic: state.italic,
-      bgColor: state.textBgWhite ? '#ffffff' : 'transparent',
-    };
-    state.annotations.push(ann);
-    state.selectedId = ann.id;
-    renderAnnotations();
-    const domNodes = els.overlayLayer.querySelectorAll('.ed-ann-text');
-    const lastDom = domNodes[domNodes.length - 1];
-    if (lastDom) startInlineTextEdit(lastDom, ann);
-    setActiveTool('select');
+    if (state.editingAnnId) {
+      commitActiveTextEditor();
+      return;
+    }
+    createAndEditNewText(nx, ny);
     return;
   }
 
@@ -1130,6 +1377,7 @@ async function syncOrderAndAutoSave(orderId) {
 }
 
 async function saveEditedPdf() {
+  commitActiveTextEditor();
   if (!state.originalFile || !state.pdfDoc) return;
 
   if (!state.isPro) {
@@ -1287,11 +1535,12 @@ els.deletePageBtn.addEventListener('click', async () => {
 });
 
 // Page navigation & Zoom
-els.firstPage.addEventListener('click', () => { state.currentPageIdx = 0; renderActivePage(); });
-els.prevPage.addEventListener('click', () => { if (state.currentPageIdx > 0) { state.currentPageIdx -= 1; renderActivePage(); } });
-els.nextPage.addEventListener('click', () => { if (state.currentPageIdx < state.pages.length - 1) { state.currentPageIdx += 1; renderActivePage(); } });
-els.lastPage.addEventListener('click', () => { state.currentPageIdx = state.pages.length - 1; renderActivePage(); });
+els.firstPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = 0; renderActivePage(); });
+els.prevPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx > 0) { state.currentPageIdx -= 1; renderActivePage(); } });
+els.nextPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx < state.pages.length - 1) { state.currentPageIdx += 1; renderActivePage(); } });
+els.lastPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = state.pages.length - 1; renderActivePage(); });
 els.pageInput.addEventListener('change', () => {
+  commitActiveTextEditor();
   const n = Number.parseInt(els.pageInput.value, 10);
   if (Number.isFinite(n) && n >= 1 && n <= state.pages.length) {
     state.currentPageIdx = n - 1;
@@ -1338,6 +1587,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Init
-setActiveTool('select');
+els.textBgBtn.classList.toggle('active', state.textBgWhite);
+setActiveTool('edit-text');
 refreshSession();
 syncUiState();

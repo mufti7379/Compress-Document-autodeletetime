@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261214-1" />
+  <link rel="stylesheet" href="/editor.css?v=20261214-2" />
 </head>
 <body>
   <div class="ed-app">
@@ -49,7 +49,7 @@
           <button type="button" class="ed-tool-btn" data-ed-tool="hand" title="Geser tampilan dokumen (H)">
             <span class="ed-ico">✋</span><span>Hand</span>
           </button>
-          <button type="button" class="ed-tool-btn active" data-ed-tool="select" title="Pilih, geser, atau hapus elemen editan (V)">
+          <button type="button" class="ed-tool-btn" data-ed-tool="select" title="Pilih, geser, atau hapus elemen editan (V)">
             <span class="ed-ico">↖️</span><span>Select</span>
           </button>
         </div>
@@ -59,7 +59,10 @@
       <!-- Group 2: Edit & Annotate -->
       <div class="ed-ribbon-group">
         <div class="ed-ribbon-btns">
-          <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk mengetik teks (T)">
+          <button type="button" class="ed-tool-btn active" data-ed-tool="edit-text" title="Klik langsung tulisan asli pada PDF untuk mengedit &amp; menggantinya">
+            <span class="ed-ico">📝</span><span>Edit Teks</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk menambah teks baru (T)">
             <span class="ed-ico">T</span><span>Type Text</span>
           </button>
           <button type="button" class="ed-tool-btn" data-ed-tool="whiteout" title="Tutup teks/bagian lama dengan blok putih agar bisa ditimpa (E)">
@@ -199,6 +202,7 @@
         <div id="edStageWrap" class="ed-stage-wrap hidden">
           <div id="edPageContainer" class="ed-page-container">
             <canvas id="edPdfCanvas" class="ed-pdf-canvas"></canvas>
+            <div id="edPdfTextLayer" class="ed-pdf-text-layer"></div>
             <svg id="edVectorLayer" class="ed-vector-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
             <div id="edOverlayLayer" class="ed-overlay-layer"></div>
           </div>
@@ -288,6 +292,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261214-1"></script>
+  <script type="module" src="/editor.js?v=20261214-2"></script>
 </body>
 </html>
