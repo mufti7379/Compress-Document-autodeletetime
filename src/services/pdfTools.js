@@ -786,7 +786,7 @@ async function signPdf(pdfBuffer, signatureBuffer, options = {}) {
   // Browser ratios: xRatio (0..1 left), yRatio (0..1 top), widthRatio (0.08..0.85 of page width)
   const xRatio = Math.max(0, Math.min(0.95, Number(options.xRatio ?? 0.62)));
   const yRatio = Math.max(0, Math.min(0.95, Number(options.yRatio ?? 0.78)));
-  const widthRatio = Math.max(0.08, Math.min(0.85, Number(options.widthRatio ?? 0.24)));
+  const widthRatio = Math.max(0.05, Math.min(0.85, Number(options.widthRatio ?? 0.24)));
   const caption = String(options.caption || '').trim().slice(0, 100);
 
   const aspect = sigImg.height / Math.max(1, sigImg.width);

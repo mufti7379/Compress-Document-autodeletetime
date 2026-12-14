@@ -486,7 +486,7 @@
   async function loadThumbnailsForTool(file, mode) {
     const fd = new FormData();
     fd.append('file', file);
-    fd.append('dpi', mode === 'sign' ? '90' : '60');
+    fd.append('dpi', mode === 'sign' ? '120' : '60');
     fd.append('maxPages', '30');
     try {
       const res = await fetch('/api/pdf/thumbnails', { method: 'POST', body: fd });
@@ -605,7 +605,7 @@
   let drawing = false;
 
   function initSigCanvas() {
-    sigCtx.lineWidth = 2.6;
+    sigCtx.lineWidth = 9.5;
     sigCtx.lineCap = 'round';
     sigCtx.lineJoin = 'round';
     sigCtx.strokeStyle = studio.sigInk;
@@ -673,12 +673,12 @@
       return;
     }
     const c = document.createElement('canvas');
-    c.width = 480;
-    c.height = 140;
+    c.width = 1440;
+    c.height = 420;
     const ctx = c.getContext('2d');
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.fillStyle = studio.sigInk;
-    ctx.font = 'italic 54px "Brush Script MT", "Segoe Script", Georgia, cursive';
+    ctx.font = 'italic 160px "Brush Script MT", "Segoe Script", Georgia, cursive';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, c.width / 2, c.height / 2);
@@ -742,6 +742,12 @@
     updateSignOverlay();
   }
 
+  function syncSigWidthControls() {
+    const pct = Math.round(studio.sigWidthRatio * 100);
+    if (els.sigWidthSlider) els.sigWidthSlider.value = String(pct);
+    if (els.sigWidthVal) els.sigWidthVal.textContent = `${pct}%`;
+  }
+
   function updateSignOverlay() {
     if (!studio.sigDataUrl || studio.sigPages.length === 0) {
       els.signOverlayBox.classList.add('hidden');
@@ -750,33 +756,128 @@
     els.signOverlayBox.classList.remove('hidden');
     els.signOverlayImg.src = studio.sigDataUrl;
     els.signOverlayCaption.textContent = els.sigCaptionInput.value.trim();
+    studio.sigXRatio = Math.max(0.01, Math.min(0.98 - studio.sigWidthRatio, studio.sigXRatio));
+    studio.sigYRatio = Math.max(0.01, Math.min(0.92, studio.sigYRatio));
     els.signOverlayBox.style.left = `${studio.sigXRatio * 100}%`;
     els.signOverlayBox.style.top = `${studio.sigYRatio * 100}%`;
     els.signOverlayBox.style.width = `${studio.sigWidthRatio * 100}%`;
   }
 
-  function moveSignatureToEvent(e) {
+  function getPointerXY(e) {
+    if (e.touches && e.touches[0]) {
+      return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+    }
+    return { x: e.clientX, y: e.clientY };
+  }
+
+  let signInteract = null; // { mode: 'move' | 'resize', corner, startX, startY, origX, origY, origW }
+
+  function beginSignMove(e, snapToPointer = false) {
+    if (!studio.sigDataUrl || studio.sigPages.length === 0) return;
     const rect = els.signPageStage.getBoundingClientRect();
-    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-    const relX = (clientX - rect.left) / rect.width - studio.sigWidthRatio / 2;
-    const relY = (clientY - rect.top) / rect.height - 0.04;
-    studio.sigXRatio = Math.max(0.01, Math.min(0.95 - studio.sigWidthRatio, relX));
-    studio.sigYRatio = Math.max(0.01, Math.min(0.88, relY));
+    const pt = getPointerXY(e);
+    if (snapToPointer) {
+      const relX = (pt.x - rect.left) / Math.max(1, rect.width) - studio.sigWidthRatio / 2;
+      const relY = (pt.y - rect.top) / Math.max(1, rect.height) - 0.04;
+      studio.sigXRatio = Math.max(0.01, Math.min(0.98 - studio.sigWidthRatio, relX));
+      studio.sigYRatio = Math.max(0.01, Math.min(0.92, relY));
+      updateSignOverlay();
+    }
+    signInteract = {
+      mode: 'move',
+      startX: pt.x,
+      startY: pt.y,
+      origX: studio.sigXRatio,
+      origY: studio.sigYRatio,
+      origW: studio.sigWidthRatio,
+    };
+  }
+
+  function beginSignResize(e, corner) {
+    e.stopPropagation();
+    e.preventDefault();
+    const pt = getPointerXY(e);
+    signInteract = {
+      mode: 'resize',
+      corner,
+      startX: pt.x,
+      startY: pt.y,
+      origX: studio.sigXRatio,
+      origY: studio.sigYRatio,
+      origW: studio.sigWidthRatio,
+    };
+  }
+
+  function handleSignPointerMove(e) {
+    if (!signInteract) return;
+    const rect = els.signPageStage.getBoundingClientRect();
+    const pt = getPointerXY(e);
+    const dx = (pt.x - signInteract.startX) / Math.max(1, rect.width);
+    const dy = (pt.y - signInteract.startY) / Math.max(1, rect.height);
+
+    if (signInteract.mode === 'move') {
+      studio.sigXRatio = Math.max(0.01, Math.min(0.98 - studio.sigWidthRatio, signInteract.origX + dx));
+      studio.sigYRatio = Math.max(0.01, Math.min(0.92, signInteract.origY + dy));
+      updateSignOverlay();
+      return;
+    }
+
+    // Direct corner drag-to-resize (keeps natural signature aspect ratio & syncs slider)
+    const c = signInteract.corner || 'se';
+    const minW = 0.05;
+    const maxW = 0.85;
+    if (c.includes('e')) {
+      const nextW = Math.max(minW, Math.min(Math.min(maxW, 0.98 - signInteract.origX), signInteract.origW + dx));
+      studio.sigWidthRatio = nextW;
+    } else if (c.includes('w')) {
+      const rightEdge = signInteract.origX + signInteract.origW;
+      const nextX = Math.max(0.01, Math.min(rightEdge - minW, signInteract.origX + dx));
+      const nextW = Math.min(maxW, rightEdge - nextX);
+      studio.sigXRatio = rightEdge - nextW;
+      studio.sigWidthRatio = nextW;
+    }
+    if (c.includes('n')) {
+      studio.sigYRatio = Math.max(0.01, Math.min(0.9, signInteract.origY + dy));
+    }
+    syncSigWidthControls();
     updateSignOverlay();
   }
 
-  let draggingOverlay = false;
+  els.signOverlayBox.querySelectorAll('[data-sign-resize]').forEach((handle) => {
+    const corner = handle.dataset.signResize;
+    handle.addEventListener('mousedown', (e) => beginSignResize(e, corner));
+    handle.addEventListener('touchstart', (e) => beginSignResize(e, corner), { passive: false });
+  });
+
+  els.signOverlayBox.addEventListener('mousedown', (e) => {
+    if (e.target.dataset && e.target.dataset.signResize) return;
+    e.stopPropagation();
+    beginSignMove(e, false);
+  });
+  els.signOverlayBox.addEventListener('touchstart', (e) => {
+    if (e.target.dataset && e.target.dataset.signResize) return;
+    e.stopPropagation();
+    beginSignMove(e, false);
+  }, { passive: true });
+
   els.signPageStage.addEventListener('mousedown', (e) => {
-    draggingOverlay = true;
-    moveSignatureToEvent(e);
+    if (els.signOverlayBox.contains(e.target)) return;
+    beginSignMove(e, true);
   });
-  window.addEventListener('mousemove', (e) => {
-    if (draggingOverlay) moveSignatureToEvent(e);
-  });
-  window.addEventListener('mouseup', () => {
-    draggingOverlay = false;
-  });
+  els.signPageStage.addEventListener('touchstart', (e) => {
+    if (els.signOverlayBox.contains(e.target)) return;
+    beginSignMove(e, true);
+  }, { passive: true });
+
+  window.addEventListener('mousemove', handleSignPointerMove);
+  window.addEventListener('touchmove', (e) => {
+    if (signInteract) {
+      e.preventDefault();
+      handleSignPointerMove(e);
+    }
+  }, { passive: false });
+  window.addEventListener('mouseup', () => { signInteract = null; });
+  window.addEventListener('touchend', () => { signInteract = null; });
 
   els.signPrevPage.addEventListener('click', () => {
     if (studio.sigCurrentPageIdx > 0) {

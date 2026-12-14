@@ -1157,6 +1157,23 @@ function startResizeAnn(e, ann, el, corner = 'se') {
       nh = bottomEdge - ny;
     }
 
+    // Preserve natural aspect ratio automatically for signatures & images (hold Shift for free stretch)
+    if ((ann.type === 'signature' || ann.type === 'image') && !ev.shiftKey && origW > 0 && origH > 0) {
+      const ratioHPerW = origH / origW;
+      nh = Math.max(minH, Math.min(1 - ny, nw * ratioHPerW));
+      if (corner.includes('n')) {
+        const bottomEdge = origY + origH;
+        ny = Math.max(0, bottomEdge - nh);
+        nh = bottomEdge - ny;
+      }
+      nw = Math.max(minW, Math.min(1 - nx, nh / ratioHPerW));
+      if (corner.includes('w')) {
+        const rightEdge = origX + origW;
+        nx = Math.max(0, rightEdge - nw);
+        nw = rightEdge - nx;
+      }
+    }
+
     ann.x = nx;
     ann.y = ny;
     ann.w = nw;
@@ -1423,7 +1440,7 @@ let qsUploadedDataUrl = null;
 const qsCtx = els.qsCanvas.getContext('2d');
 qsCtx.lineCap = 'round';
 qsCtx.lineJoin = 'round';
-qsCtx.lineWidth = 2.6;
+qsCtx.lineWidth = 7.5;
 
 function qsPos(e) {
   const r = els.qsCanvas.getBoundingClientRect();
@@ -1502,13 +1519,13 @@ els.qsPlaceBtn.addEventListener('click', () => {
       return;
     }
     const c = document.createElement('canvas');
-    c.width = 460;
-    c.height = 130;
+    c.width = 1380;
+    c.height = 390;
     const ctx = c.getContext('2d');
-    ctx.font = 'italic 52px Georgia, "Times New Roman", serif';
+    ctx.font = 'italic 156px Georgia, "Times New Roman", serif';
     ctx.fillStyle = qsInk;
     ctx.textBaseline = 'middle';
-    ctx.fillText(txt, 16, 68);
+    ctx.fillText(txt, 48, 200);
     dataUrl = c.toDataURL('image/png');
   } else if (qsMode === 'upload') {
     if (!qsUploadedDataUrl) {
@@ -1518,24 +1535,38 @@ els.qsPlaceBtn.addEventListener('click', () => {
     dataUrl = qsUploadedDataUrl;
   }
 
-  const pageId = state.pages[state.currentPageIdx].id;
-  const ann = {
-    id: genId(),
-    pageId,
-    type: 'signature',
-    x: 0.62,
-    y: 0.74,
-    w: 0.26,
-    h: 0.09,
-    dataUrl,
+  const placeSigWithRatio = (imgW, imgH) => {
+    const pageId = state.pages[state.currentPageIdx].id;
+    const aspect = imgH / Math.max(1, imgW);
+    const w = 0.24;
+    const h = Math.min(
+      0.38,
+      Math.max(0.04, (w * state.pageWidthPx * aspect) / Math.max(1, state.pageHeightPx))
+    );
+    const ann = {
+      id: genId(),
+      pageId,
+      type: 'signature',
+      x: 0.62,
+      y: Math.min(0.88 - h, 0.74),
+      w,
+      h,
+      dataUrl,
+    };
+    els.signModal.classList.add('hidden');
+    setActiveTool('select');
+    state.annotations.push(ann);
+    state.selectedId = ann.id;
+    pushHistory();
+    renderAnnotations();
+    syncUiState();
+    showToast('Tanda tangan ditempel! Geser posisi atau tarik 4 sudutnya untuk ubah ukuran.', 'success');
   };
-  state.annotations.push(ann);
-  state.selectedId = ann.id;
-  els.signModal.classList.add('hidden');
-  setActiveTool('select');
-  pushHistory();
-  renderAnnotations();
-  showToast('Tanda tangan ditempel! Geser & atur ukurannya sesuka Anda.', 'success');
+
+  const probe = new Image();
+  probe.onload = () => placeSigWithRatio(probe.naturalWidth || 420, probe.naturalHeight || 150);
+  probe.onerror = () => placeSigWithRatio(420, 150);
+  probe.src = dataUrl;
 });
 
 // ==================== INSERT IMAGE ====================

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Studio Pro — Suite PDF &amp; Kompresi Dokumen</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css?v=20261214-16" />
+  <link rel="stylesheet" href="/styles.css?v=20261214-17" />
 </head>
 <body>
   <div class="app-shell">
@@ -349,7 +349,7 @@
           <div class="section-header">
             <div>
               <h3>Preview Penempatan Tanda Tangan</h3>
-              <p class="muted-sm">Klik atau seret kotak tanda tangan di atas halaman PDF untuk mengatur posisi.</p>
+              <p class="muted-sm">Seret kotak tanda tangan untuk memindahkan posisi, atau tarik 4 titik sudutnya untuk memperbesar/memperkecil ukuran.</p>
             </div>
             <div class="header-actions">
               <button id="signPrevPage" type="button" class="btn btn-secondary btn-sm">‹</button>
@@ -363,6 +363,10 @@
             <div id="signOverlayBox" class="sign-overlay hidden">
               <img id="signOverlayImg" alt="Tanda tangan" />
               <span id="signOverlayCaption" class="sign-overlay-caption"></span>
+              <span class="sign-resize-handle h-nw" data-sign-resize="nw" title="Seret untuk ubah ukuran"></span>
+              <span class="sign-resize-handle h-ne" data-sign-resize="ne" title="Seret untuk ubah ukuran"></span>
+              <span class="sign-resize-handle h-sw" data-sign-resize="sw" title="Seret untuk ubah ukuran"></span>
+              <span class="sign-resize-handle h-se" data-sign-resize="se" title="Seret untuk ubah ukuran"></span>
             </div>
           </div>
         </div>
@@ -593,7 +597,7 @@
           </div>
 
           <div id="sigDrawWrap" class="field-group">
-            <canvas id="sigCanvas" width="310" height="125" class="sig-canvas"></canvas>
+            <canvas id="sigCanvas" width="1240" height="500" class="sig-canvas"></canvas>
             <div class="sig-toolbar">
               <div class="sig-colors">
                 <button type="button" class="color-dot active" data-ink="#0f172a" style="background:#0f172a" title="Hitam"></button>
@@ -619,7 +623,7 @@
               <label for="sigWidthSlider" class="field-label mb-0">Ukuran Tanda Tangan</label>
               <strong id="sigWidthVal">24%</strong>
             </div>
-            <input id="sigWidthSlider" type="range" min="10" max="60" value="24" />
+            <input id="sigWidthSlider" type="range" min="5" max="85" value="24" />
           </div>
 
           <div class="field-group">
@@ -1144,7 +1148,7 @@
 
   <script src="/saas.js?v=20261214-10"></script>
   <script src="/app.js?v=20261214-10"></script>
-  <script src="/pdf-studio.js?v=20261214-16"></script>
-  <script type="module" src="/bg-remover.js?v=20261214-3"></script>
+  <script src="/pdf-studio.js?v=20261214-18"></script>
+  <script type="module" src="/bg-remover.js?v=20261214-4"></script>
 </body>
 </html>

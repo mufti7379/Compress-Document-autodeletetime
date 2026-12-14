@@ -2279,6 +2279,28 @@ input[type="range"] {
   font-size: 0.68rem;
 }
 
+/* Direct 4-corner resize handles on PDF E-Signature overlay stamp */
+.sign-overlay {
+  overflow: visible !important;
+  touch-action: none;
+}
+
+.sign-resize-handle {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--primary);
+  border: 2px solid #fff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+  z-index: 15;
+}
+
+.sign-resize-handle.h-nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.sign-resize-handle.h-ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.sign-resize-handle.h-sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.sign-resize-handle.h-se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+
 @media (max-width: 920px) {
   .workspace {
     grid-template-columns: 1fr;
