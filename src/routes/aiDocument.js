@@ -159,7 +159,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         const ownerIp = req.clientIp || '';
 
         const executeAnalyze = async (onStage, onChunk = null) => {
-          onStage('Membaca teks PDF & memilih halaman relevan...');
+          onStage('Membersihkan teks PDF & membangun indeks chunk RAG...');
           const analysis = await aiService.analyzeDocuments(targetFiles, {
             mode,
             language,
@@ -167,6 +167,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             maxPages,
             customQuestion,
             isPro,
+            onStage,
             onChunk,
           });
 
@@ -189,6 +190,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             modeLabel: analysis.modeLabel,
             language,
             pages: Array.isArray(analysis.pages) ? analysis.pages : [],
+            chunks: Array.isArray(analysis.chunks) ? analysis.chunks : [],
+            staticCachePrefix: analysis.staticCachePrefix || null,
             contextText: analysis.combinedContext || '',
             totalSourcePages: analysis.totalSourcePages,
             totalAnalyzedPages: analysis.totalAnalyzedPages,
@@ -255,6 +258,7 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
               totalSourcePages: analysis.totalSourcePages,
               totalAnalyzedPages: analysis.totalAnalyzedPages,
               usedOcr: analysis.usedOcr,
+              ragStats: analysis.ragStats || null,
               truncatedForFree,
               freeMaxPages: maxPages,
               remainingFollowups: isPro ? null : freeFollowups,
@@ -357,6 +361,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       const executeChat = async (onChunk = null) => {
         const reply = await aiService.chatWithDocument({
           pages: session.pages,
+          chunks: session.chunks,
+          staticCachePrefix: session.staticCachePrefix,
           contextText: session.contextText,
           question,
           history: session.messages,
@@ -375,6 +381,9 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           answer: reply.answer,
           provider: reply.provider,
           model: reply.model,
+          strategy: reply.strategy || null,
+          chunksUsed: reply.chunksUsed ?? null,
+          chunksTotal: reply.chunksTotal ?? null,
           remainingFollowups: isPro ? null : Math.max(0, freeFollowups - session.followupCount),
           exportTranscriptUrl: `/api/ai/export/${sessionId}`,
         };

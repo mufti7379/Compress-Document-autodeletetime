@@ -43,7 +43,15 @@ const STOPWORDS = new Set([
   'tolong', 'jabarkan', 'jelaskan', 'rinci', 'lengkap', 'buat', 'buatkan', 'sebutkan',
   'dokumen', 'pdf', 'isi', 'secara', 'tentang', 'saya', 'kita', 'nya', 'oleh', 'agar',
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'what', 'how', 'please', 'explain',
+  'are', 'was', 'were', 'have', 'has', 'had', 'been', 'into', 'over', 'such', 'than',
 ]);
+
+const PAGE_NUM_REGEX = /^(?:[-–—]\s*\d+\s*[-–—]|\d{1,4}|(?:page|halaman|hal\.?)\s*\d+(?:\s*(?:of|dari|\/)\s*\d+)?)$/i;
+const PUBLISHER_NOISE_REGEX =
+  /^(?:©\s*\d{4}|copyright\s+©?|all\s+rights\s+reserved|downloaded\s+from\s+|received:\s+\d|accepted:\s+\d|published\s+online:|e?-?issn\s*[:\d]|doi\s*:\s*10\.)/i;
+const REFERENCES_HEADING_REGEX =
+  /^(?:\d+\.?\s+)?(?:references|daftar\s+pustaka|bibliography|bibliografi|referensi|works\s+cited|literature\s+cited)\s*$/i;
+const REFERENCES_QUERY_REGEX = /(?:daftar\s*pustaka|referensi|reference|bibliografi|bibliography|sitasi|citation)/i;
 
 let pdftotextBinCache = undefined;
 
@@ -81,15 +89,14 @@ function splitIntoPages(rawText, expectedPages = 1) {
   const rawPages = String(rawText || '').split('\f');
   const pages = [];
   for (let i = 0; i < rawPages.length; i += 1) {
-    const cleaned = rawPages[i].replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    const cleaned = rawPages[i].replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
     if (cleaned) {
       pages.push({ pageNumber: i + 1, text: cleaned });
     }
   }
   if (pages.length === 0 && rawText && rawText.trim()) {
-    pages.push({ pageNumber: 1, text: rawText.trim() });
+    pages.push({ pageNumber: 1, text: rawText.replace(/\r\n?/g, '\n').trim() });
   }
-  // If single huge text without form feeds, chunk into ~3500-char virtual pages for Mini-RAG
   if (pages.length === 1 && pages[0].text.length > 5000 && expectedPages > 1) {
     const full = pages[0].text;
     const chunkSize = Math.max(2500, Math.ceil(full.length / expectedPages));
@@ -102,97 +109,471 @@ function splitIntoPages(rawText, expectedPages = 1) {
   return pages;
 }
 
-/**
- * Smart Page Retrieval (Zero-Latency Mini-RAG):
- * Picks the exact pages most relevant to the user's question so the LLM receives
- * focused ~14-18k chars instead of 60k+ chars -> 3-5x faster & more accurate!
- */
-function selectRelevantContext(pages, query = '', maxChars = 18000) {
-  if (!Array.isArray(pages) || pages.length === 0) return '';
+// ============================================================================
+// PILLAR 1: PRE-PROCESSING (Strip headers/footers, page numbers, references,
+//           and compact wide-spaced layout tables into token-dense Markdown)
+// ============================================================================
 
-  const totalLen = pages.reduce((s, p) => s + p.text.length + 24, 0);
+function normalizeEdgeLine(line) {
+  return String(line || '')
+    .trim()
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/**
+ * Convert multi-space column-aligned rows (from `pdftotext -layout`) into compact
+ * Markdown pipe rows to eliminate redundant whitespace tokens while preserving table structure.
+ */
+function compactTablesInText(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let compactedRows = 0;
+  let i = 0;
+
+  const splitCols = (line) =>
+    line
+      .trim()
+      .split(/\s{3,}/)
+      .map((c) => c.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+
+  while (i < lines.length) {
+    const cur = lines[i];
+    const cols = cur.trim() ? splitCols(cur) : [];
+
+    // Look ahead for at least 2 consecutive multi-column lines (table block)
+    if (cols.length >= 3) {
+      const tableRows = [cols];
+      let j = i + 1;
+      while (j < lines.length) {
+        const nextLine = lines[j];
+        if (!nextLine.trim()) break;
+        const nextCols = splitCols(nextLine);
+        if (nextCols.length >= 2) {
+          tableRows.push(nextCols);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+
+      if (tableRows.length >= 2) {
+        const maxCols = Math.max(...tableRows.map((r) => r.length));
+        const padRow = (r) => {
+          const cells = r.slice();
+          while (cells.length < maxCols) cells.push('');
+          return `| ${cells.join(' | ')} |`;
+        };
+        out.push(padRow(tableRows[0]));
+        out.push(`| ${Array(maxCols).fill('---').join(' | ')} |`);
+        for (let r = 1; r < tableRows.length; r += 1) {
+          out.push(padRow(tableRows[r]));
+        }
+        compactedRows += tableRows.length;
+        i = j;
+        continue;
+      }
+    }
+
+    // Collapse redundant horizontal spaces on regular prose lines
+    const collapsed = cur.replace(/[ \t]{2,}/g, ' ').trimEnd();
+    out.push(collapsed);
+    i += 1;
+  }
+
+  return {
+    text: out.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+    compactedRows,
+  };
+}
+
+/**
+ * Clean extracted PDF pages:
+ * 1) Remove repeating headers & footers across pages (>=40% frequency)
+ * 2) Remove standalone page numbers & publisher/DOI/copyright boilerplate
+ * 3) Strip trailing References / Daftar Pustaka section (saves 15-30% tokens on research PDFs)
+ * 4) Compact wide-spaced layout tables into dense Markdown tables
+ */
+function cleanAndPreprocessPages(rawPages, { stripReferences = true } = {}) {
+  if (!Array.isArray(rawPages) || rawPages.length === 0) {
+    return {
+      pages: [],
+      stats: {
+        rawChars: 0,
+        cleanedChars: 0,
+        savedPct: 0,
+        strippedHeadersCount: 0,
+        strippedRefsPages: 0,
+        compactedTableRows: 0,
+      },
+    };
+  }
+
+  const rawChars = rawPages.reduce((sum, p) => sum + String(p.text || '').length, 0);
+
+  // Step A: Detect repeating header/footer patterns (top 2 & bottom 2 non-empty lines)
+  const repeatingEdgeLines = new Set();
+  if (rawPages.length >= 3) {
+    const edgeCounts = new Map();
+    for (const p of rawPages) {
+      const nonEmpty = String(p.text || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const candidates = new Set([
+        ...nonEmpty.slice(0, 2).map(normalizeEdgeLine),
+        ...nonEmpty.slice(-2).map(normalizeEdgeLine),
+      ]);
+      for (const norm of candidates) {
+        if (norm.length >= 4 && norm.length <= 140) {
+          edgeCounts.set(norm, (edgeCounts.get(norm) || 0) + 1);
+        }
+      }
+    }
+    const minFreq = Math.max(3, Math.ceil(rawPages.length * 0.4));
+    for (const [norm, count] of edgeCounts.entries()) {
+      if (count >= minFreq) repeatingEdgeLines.add(norm);
+    }
+  }
+
+  let strippedHeadersCount = 0;
+  let strippedRefsPages = 0;
+  let compactedTableRows = 0;
+  let hitReferences = false;
+  const minRefPageIndex = Math.floor(rawPages.length * 0.45);
+  const cleanedPages = [];
+
+  for (let idx = 0; idx < rawPages.length; idx += 1) {
+    const page = rawPages[idx];
+
+    if (hitReferences && stripReferences) {
+      strippedRefsPages += 1;
+      continue;
+    }
+
+    const lines = String(page.text || '').split('\n');
+    const keptLines = [];
+    const totalLines = lines.length;
+
+    for (let li = 0; li < totalLines; li += 1) {
+      const trimmed = lines[li].trim();
+
+      if (!trimmed) {
+        keptLines.push('');
+        continue;
+      }
+
+      // Remove standalone page numbers
+      if (PAGE_NUM_REGEX.test(trimmed)) {
+        strippedHeadersCount += 1;
+        continue;
+      }
+
+      // Remove publisher / copyright / DOI boilerplate on edge lines or short lines
+      if (trimmed.length <= 140 && PUBLISHER_NOISE_REGEX.test(trimmed)) {
+        strippedHeadersCount += 1;
+        continue;
+      }
+
+      // Remove repeating header/footer detected across pages
+      const isEdge = li < 3 || li >= totalLines - 3;
+      if (isEdge && repeatingEdgeLines.has(normalizeEdgeLine(trimmed))) {
+        strippedHeadersCount += 1;
+        continue;
+      }
+
+      // Detect start of References / Daftar Pustaka in latter half of multi-page docs
+      if (
+        stripReferences &&
+        rawPages.length >= 4 &&
+        idx >= minRefPageIndex &&
+        REFERENCES_HEADING_REGEX.test(trimmed)
+      ) {
+        hitReferences = true;
+        strippedRefsPages += 1;
+        break;
+      }
+
+      keptLines.push(lines[li]);
+    }
+
+    const joined = keptLines.join('\n').trim();
+    if (!joined) continue;
+
+    const compacted = compactTablesInText(joined);
+    compactedTableRows += compacted.compactedRows;
+
+    if (compacted.text) {
+      cleanedPages.push({
+        pageNumber: page.pageNumber,
+        sourcePage: page.sourcePage || page.pageNumber,
+        filename: page.filename,
+        text: compacted.text,
+      });
+    }
+  }
+
+  // Safety fallback: never return empty if rawPages had text
+  const finalPages =
+    cleanedPages.length > 0
+      ? cleanedPages
+      : rawPages.map((p) => ({ ...p, text: String(p.text || '').trim() })).filter((p) => p.text);
+
+  const cleanedChars = finalPages.reduce((sum, p) => sum + p.text.length, 0);
+  const savedPct =
+    rawChars > 0 ? Math.max(0, Math.round(((rawChars - cleanedChars) / rawChars) * 100)) : 0;
+
+  return {
+    pages: finalPages,
+    stats: {
+      rawChars,
+      cleanedChars,
+      savedPct,
+      strippedHeadersCount,
+      strippedRefsPages,
+      compactedTableRows,
+    },
+  };
+}
+
+// ============================================================================
+// PILLAR 2: SMART SECTION CHUNKING (400-800 TOKENS) + LOCAL BM25 TOP-K RAG
+// ============================================================================
+
+function tokenizeText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+}
+
+function isLikelyHeading(line) {
+  const t = String(line || '').trim();
+  if (!t || t.length > 95) return false;
+  if (/^(?:bab|pasal|bagian|chapter|section|lampiran)\s+[ivxlcdm0-9]+/i.test(t)) return true;
+  if (/^\d+(?:\.\d+){0,2}\s+[A-ZÀ-ÿ]/.test(t)) return true;
+  if (t.length >= 5 && t.length <= 70 && t === t.toUpperCase() && /[A-Z]/.test(t)) return true;
+  return false;
+}
+
+/**
+ * Split cleaned pages into semantic chunks (~2200 chars ≈ 500-650 tokens)
+ * aligned to section headings and paragraph boundaries, pre-indexed with term frequencies.
+ */
+function buildRagChunks(pages, { targetChars = 2200, overlapChars = 220 } = {}) {
+  if (!Array.isArray(pages) || pages.length === 0) return [];
+  const chunks = [];
+  let currentSection = '';
+
+  const pushChunk = (page, sectionTitle, text) => {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return;
+    const tokens = tokenizeText(cleanText);
+    const termFreq = new Map();
+    for (const tok of tokens) {
+      termFreq.set(tok, (termFreq.get(tok) || 0) + 1);
+    }
+    chunks.push({
+      chunkIndex: chunks.length,
+      pageNumber: page.pageNumber,
+      filename: page.filename || null,
+      sectionTitle: sectionTitle || '',
+      text: cleanText,
+      lowerText: cleanText.toLowerCase(),
+      tokenCount: tokens.length,
+      termFreq,
+    });
+  };
+
+  for (const page of pages) {
+    const paragraphs = String(page.text || '')
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+
+    let buffer = '';
+    let bufferSection = currentSection;
+
+    for (const para of paragraphs) {
+      const firstLine = para.split('\n')[0];
+      if (isLikelyHeading(firstLine)) {
+        if (buffer.length >= Math.floor(targetChars * 0.45)) {
+          pushChunk(page, bufferSection, buffer);
+          buffer = '';
+        }
+        currentSection = firstLine.trim().slice(0, 90);
+        bufferSection = currentSection;
+      }
+
+      if (buffer && buffer.length + para.length + 2 > targetChars) {
+        pushChunk(page, bufferSection, buffer);
+        const tail = overlapChars > 0 ? buffer.slice(-overlapChars).trim() : '';
+        buffer = tail ? `${tail}\n${para}` : para;
+        bufferSection = currentSection;
+      } else {
+        buffer = buffer ? `${buffer}\n\n${para}` : para;
+      }
+
+      // If single giant paragraph/table exceeds targetChars * 1.4, slice cleanly by lines
+      while (buffer.length > Math.floor(targetChars * 1.4)) {
+        let cut = buffer.lastIndexOf('\n', targetChars);
+        if (cut < Math.floor(targetChars * 0.5)) cut = targetChars;
+        pushChunk(page, bufferSection, buffer.slice(0, cut));
+        buffer = buffer.slice(Math.max(0, cut - overlapChars)).trim();
+      }
+    }
+
+    if (buffer.trim()) {
+      pushChunk(page, bufferSection, buffer);
+    }
+  }
+
+  return chunks;
+}
+
+/**
+ * Local BM25 + Phrase + Heading Reranker (Zero-Latency RAG):
+ * Retrieves only the Top-K (default 5) most relevant chunks instead of uploading the full PDF.
+ */
+function retrieveTopKChunks(chunks, query = '', { topK = 5, maxChars = 14000 } = {}) {
+  if (!Array.isArray(chunks) || chunks.length === 0) {
+    return { context: '', selectedChunks: [], totalChunks: 0 };
+  }
+
+  const totalLen = chunks.reduce((s, c) => s + c.text.length + 32, 0);
+  if (chunks.length <= topK && totalLen <= maxChars) {
+    return {
+      context: formatChunksContext(chunks),
+      selectedChunks: chunks,
+      totalChunks: chunks.length,
+    };
+  }
+
+  const cleanQuery = String(query || '').trim().toLowerCase();
+  const queryTerms = Array.from(new Set(tokenizeText(cleanQuery)));
+
+  // If no specific query terms, pick intro + evenly spaced representative chunks across document
+  if (queryTerms.length === 0) {
+    const picked = [];
+    const seen = new Set();
+    const step = Math.max(1, Math.floor(chunks.length / Math.max(1, topK)));
+    const candidateIdx = [0];
+    for (let idx = step; idx < chunks.length && candidateIdx.length < topK; idx += step) {
+      candidateIdx.push(idx);
+    }
+    if (!candidateIdx.includes(chunks.length - 1) && candidateIdx.length < topK) {
+      candidateIdx.push(chunks.length - 1);
+    }
+
+    let used = 0;
+    for (const idx of candidateIdx) {
+      if (seen.has(idx) || !chunks[idx]) continue;
+      const c = chunks[idx];
+      if (used + c.text.length + 32 > maxChars && picked.length > 0) continue;
+      seen.add(idx);
+      picked.push(c);
+      used += c.text.length + 32;
+    }
+    picked.sort((a, b) => a.chunkIndex - b.chunkIndex);
+    return {
+      context: formatChunksContext(picked),
+      selectedChunks: picked,
+      totalChunks: chunks.length,
+    };
+  }
+
+  // Compute BM25 IDF across all chunks
+  const N = chunks.length;
+  const avgLen = chunks.reduce((s, c) => s + Math.max(1, c.tokenCount), 0) / N;
+  const docFreq = new Map();
+  for (const term of queryTerms) {
+    let df = 0;
+    for (const c of chunks) {
+      if (c.termFreq.has(term) || c.lowerText.includes(term)) df += 1;
+    }
+    docFreq.set(term, df);
+  }
+
+  const k1 = 1.5;
+  const b = 0.75;
+
+  const scored = chunks.map((chunk) => {
+    let score = chunk.pageNumber === 1 ? 0.35 : 0; // tiny tie-breaker for title/intro
+    let distinctHits = 0;
+    const dl = Math.max(1, chunk.tokenCount);
+    const secLower = (chunk.sectionTitle || '').toLowerCase();
+
+    for (const term of queryTerms) {
+      const exactTf = chunk.termFreq.get(term) || 0;
+      const partialHit = exactTf === 0 && term.length >= 4 && chunk.lowerText.includes(term) ? 0.6 : 0;
+      const tf = exactTf || partialHit;
+      if (tf > 0) {
+        distinctHits += 1;
+        const df = docFreq.get(term) || 0;
+        const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
+        const bm25 = idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (dl / avgLen))));
+        score += bm25;
+        if (secLower.includes(term)) score += 1.5; // section heading match bonus
+      }
+    }
+
+    // Reranker bonuses: multi-term coverage + exact phrase match
+    score += (distinctHits / queryTerms.length) * 3.0;
+    if (cleanQuery.length >= 6 && chunk.lowerText.includes(cleanQuery)) {
+      score += 8.0;
+    }
+
+    return { chunk, score, distinctHits };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.chunk.chunkIndex - b.chunk.chunkIndex);
+
+  // Filter strictly to Top-K highest-scoring chunks within maxChars
+  const selected = [];
+  let usedChars = 0;
+  for (const item of scored) {
+    if (selected.length >= topK) break;
+    const len = item.chunk.text.length + 32;
+    if (usedChars + len > maxChars && selected.length > 0) continue;
+    selected.push(item.chunk);
+    usedChars += len;
+  }
+
+  // Re-order back to natural reading order so citations & narrative flow logically
+  selected.sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+  return {
+    context: formatChunksContext(selected),
+    selectedChunks: selected,
+    totalChunks: chunks.length,
+  };
+}
+
+function formatChunksContext(chunks) {
+  return chunks
+    .map((c) => {
+      const sec = c.sectionTitle ? ` — ${c.sectionTitle}` : '';
+      return `[Halaman ${c.pageNumber}${sec}]\n${c.text}`;
+    })
+    .join('\n\n');
+}
+
+/**
+ * Backward-compatible helper used by routes and unit tests:
+ * builds semantic chunks from pages and returns Top-K BM25 relevant context.
+ */
+function selectRelevantContext(pages, query = '', maxChars = 14000, topK = 5) {
+  if (!Array.isArray(pages) || pages.length === 0) return '';
+  const totalLen = pages.reduce((s, p) => s + String(p.text || '').length + 24, 0);
   if (totalLen <= maxChars) {
     return pages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
   }
-
-  const cleanQuery = String(query || '').toLowerCase();
-  const tokens = Array.from(
-    new Set(
-      cleanQuery
-        .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 2 && !STOPWORDS.has(w))
-    )
-  );
-
-  // If no specific query keywords (e.g. general summary), sample beginning + evenly spaced pages + end
-  if (tokens.length === 0) {
-    const selected = [];
-    let used = 0;
-    const order = [0, 1, 2];
-    if (pages.length > 3) order.push(pages.length - 1);
-    for (let i = 3; i < pages.length - 1; i += 1) order.push(i);
-
-    const picked = new Set();
-    for (const idx of order) {
-      if (idx < 0 || idx >= pages.length || picked.has(idx)) continue;
-      const p = pages[idx];
-      if (used + p.text.length + 24 > maxChars && selected.length > 0) continue;
-      picked.add(idx);
-      selected.push(p);
-      used += p.text.length + 24;
-      if (used >= maxChars * 0.92) break;
-    }
-    selected.sort((a, b) => a.pageNumber - b.pageNumber);
-    return selected.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
-  }
-
-  // Score every page by keyword frequency + exact phrase match
-  const scored = pages.map((p, idx) => {
-    const lower = p.text.toLowerCase();
-    let score = idx === 0 ? 1.5 : 0; // slight boost to Page 1 (title/context)
-    let distinctHits = 0;
-    for (const kw of tokens) {
-      let count = 0;
-      let pos = lower.indexOf(kw);
-      while (pos !== -1 && count < 10) {
-        count += 1;
-        pos = lower.indexOf(kw, pos + kw.length);
-      }
-      if (count > 0) {
-        distinctHits += 1;
-        score += 3 + Math.min(count, 8) * 1.2;
-      }
-    }
-    score += distinctHits * 4;
-    if (cleanQuery.length >= 6 && lower.includes(cleanQuery)) {
-      score += 20;
-    }
-    return { page: p, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score || a.page.pageNumber - b.page.pageNumber);
-
-  const chosen = [];
-  let usedChars = 0;
-  for (const item of scored) {
-    const blockLen = item.page.text.length + 24;
-    if (usedChars + blockLen > maxChars && chosen.length > 0) {
-      if (maxChars - usedChars > 1200) {
-        chosen.push({
-          pageNumber: item.page.pageNumber,
-          text: item.page.text.slice(0, maxChars - usedChars - 40) + '\n[...]',
-        });
-        usedChars = maxChars;
-      }
-      break;
-    }
-    chosen.push(item.page);
-    usedChars += blockLen;
-  }
-
-  chosen.sort((a, b) => a.pageNumber - b.pageNumber);
-  return chosen.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
+  const chunks = buildRagChunks(pages, { targetChars: Math.min(2200, Math.max(400, Math.floor(maxChars / 2))) });
+  const { context } = retrieveTopKChunks(chunks, query, { topK, maxChars });
+  return context;
 }
 
 async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
@@ -211,6 +592,7 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
   let rawText = '';
   let usedOcr = false;
 
+  // Prefer native PDF text extraction; fall back to OCR ONLY when native text is absent (scanned PDF)
   if (pdftotext) {
     const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-pdftxt-'));
     const inputPath = path.join(workDir, 'input.pdf');
@@ -245,12 +627,12 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
     }
   }
 
-  const pages = splitIntoPages(rawText, analyzedPages);
-  const text = pages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n').trim();
+  const rawPages = splitIntoPages(rawText, analyzedPages);
+  const text = rawPages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n').trim();
 
   return {
     text,
-    pages,
+    pages: rawPages,
     totalPages,
     analyzedPages,
     truncated,
@@ -258,94 +640,109 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
   };
 }
 
-function buildPrompt({ mode, language, detailLevel, customQuestion, documents, maxChars }) {
+// ============================================================================
+// PILLAR 3 & 4: PROMPT CACHING PREFIX, CONCISE CITATIONS & MAP-REDUCE
+// ============================================================================
+
+function buildStaticDocumentSystemPrefix(fullDocsText, language = 'id') {
+  const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
+  // Keeping this exact leading system string identical across turns triggers automatic
+  // Prompt Caching on OpenAI / DeepSeek / Gemini / Anthropic!
+  return (
+    `Kamu adalah asisten riset & analis dokumen PDF yang cepat, presisi, dan efisien. ` +
+    `Aturan output wajib:\n` +
+    `1. Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang atau memparafrasekan pertanyaan pengguna.\n` +
+    `2. Wajib sertakan sitasi halaman ringkas di setiap fakta/angka/klaim seperti [Hal. 4].\n` +
+    `3. Gunakan Markdown terstruktur (heading ##, bullet, bold, dan tabel Markdown padat jika ada daftar/data/formasi).\n` +
+    `4. Dasarkan seluruh jawaban HANYA pada isi dokumen di bawah ini; jika tidak tercantum, nyatakan singkat tidak ditemukan di dokumen.\n\n` +
+    `=== DOKUMEN SUMBER (STATIC CONTEXT) ===\n${fullDocsText}`
+  );
+}
+
+function buildPrompt({ mode, language, detailLevel, customQuestion, docsBlock, usePromptCachePrefix, staticPrefix }) {
   const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
   const extraQ = String(customQuestion || '').trim();
   const isDetailed = detailLevel !== 'brief';
 
-  const depthRule = isDetailed
-    ? `Berikan penjabaran yang LENGKAP, MENDALAM, dan RINCI — JANGAN terlalu singkat! Sertakan angka, syarat, ketentuan, daftar formasi/item, nomor halaman [Hal. X], tanggal, dan fakta spesifik dari dokumen. Gunakan tabel Markdown (| Kolom | ... |) jika ada daftar data/jadwal/formasi.`
-    : `Tulis ringkasan yang padat namun tetap mempertahankan seluruh angka, syarat, dan tanggal penting.`;
+  const citationRule =
+    `Jawab langsung ke inti temuan TANPA mengulang pertanyaan pengguna. ` +
+    `Sertakan sitasi halaman ringkas di setiap poin/angka penting seperti [Hal. X].`;
 
-  const perDocBudget = Math.max(4000, Math.floor(maxChars / Math.max(1, documents.length)));
-  const docsBlock = documents
-    .map((d, idx) => {
-      const focused =
-        Array.isArray(d.pages) && d.pages.length > 0
-          ? selectRelevantContext(d.pages, extraQ, perDocBudget)
-          : String(d.text || '').slice(0, perDocBudget);
-      return `=== DOKUMEN ${idx + 1}: ${d.filename} (${d.analyzedPages}/${d.totalPages} halaman) ===\n${focused}`;
-    })
-    .join('\n\n');
+  const depthRule = isDetailed
+    ? `${citationRule} Berikan penjabaran LENGKAP, MENDALAM, dan RINCI (angka, syarat, ketentuan, jadwal, daftar/tabel Markdown padat) berdasarkan teks sumber.`
+    : `${citationRule} Tulis ringkasan padat dengan tetap mempertahankan seluruh angka, syarat, dan tanggal kunci.`;
 
   if (mode === 'invoice') {
     return {
       expectJson: true,
       system:
-        `Kamu adalah asisten akuntansi & ekstraksi data dokumen yang sangat teliti. ` +
-        `Ekstrak data dari dokumen invoice/kwitansi/PO/faktur menjadi JSON valid TANPA markdown fence tambahan. ` +
-        `Format JSON wajib berupa objek: ` +
-        `{"rows":[{"file":"nama file","nomor_dokumen":"-","tanggal":"YYYY-MM-DD atau -","vendor":"-","pelanggan":"-","deskripsi_ringkas":"-","mata_uang":"IDR","subtotal":0,"ppn":0,"total":0,"jatuh_tempo":"-","catatan":"-"}],"ringkasan":"Penjabaran lengkap hasil ekstraksi dalam ${langName}"}` +
-        `. Pastikan angka subtotal, ppn, total berupa angka murni (tanpa titik pemisah ribuan atau simbol mata uang).`,
+        `Kamu adalah asisten akuntansi & ekstraksi data dokumen yang teliti. ` +
+        `Ekstrak data invoice/kwitansi/PO/faktur menjadi JSON valid TANPA markdown fence tambahan. ` +
+        `Format JSON wajib: ` +
+        `{"rows":[{"file":"nama file","nomor_dokumen":"-","tanggal":"YYYY-MM-DD atau -","vendor":"-","pelanggan":"-","deskripsi_ringkas":"-","mata_uang":"IDR","subtotal":0,"ppn":0,"total":0,"jatuh_tempo":"-","catatan":"-"}],"ringkasan":"Ringkasan singkat temuan ekstraksi dalam ${langName}"}` +
+        `. Pastikan subtotal, ppn, total berupa angka murni tanpa pemisah ribuan.`,
       user:
         `${docsBlock}\n\n` +
-        (extraQ ? `Instruksi tambahan pengguna: ${extraQ}\n` : '') +
-        `Kembalikan HANYA JSON valid sesuai skema di atas.`,
+        (extraQ ? `Instruksi tambahan: ${extraQ}\n` : '') +
+        `Kembalikan HANYA JSON valid sesuai skema.`,
     };
   }
 
   if (mode === 'qa') {
     const questionText =
       extraQ ||
-      'Jabarkan seluruh isi penting dokumen ini secara lengkap dan terstruktur (poin utama, rincian daftar/tabel, syarat & ketentuan, jadwal/tanggal penting, serta hal yang wajib diperhatikan).';
+      'Jabarkan seluruh isi penting dokumen ini secara terstruktur (poin utama, rincian daftar/tabel, syarat & ketentuan, jadwal/tanggal penting, serta hal krusial).';
+
+    if (usePromptCachePrefix && staticPrefix) {
+      return {
+        expectJson: false,
+        system: staticPrefix,
+        user: `${questionText}\n\n(${isDetailed ? 'Jabarkan rinci dan mendalam beserta sitasi [Hal. X].' : 'Jawab padat beserta sitasi [Hal. X].'})`,
+      };
+    }
+
     return {
       expectJson: false,
       system:
-        `Kamu adalah asisten analis dokumen PDF yang cepat, teliti, dan akurat. ` +
-        `Jawab HANYA berdasarkan isi dokumen yang diberikan (jika tidak tercantum, katakan jujur tidak ada di dokumen). ` +
-        `Tulis jawaban dalam ${langName} dengan format Markdown rapi (heading ##, bullet points, bold, dan tabel Markdown bila relevan). ${depthRule}`,
+        `Kamu adalah asisten riset & analis dokumen PDF yang cepat, akurat, dan terstruktur. ` +
+        `Jawab HANYA berdasarkan potongan teks dokumen yang diberikan (jika tidak ada, nyatakan jujur). ` +
+        `Tulis dalam ${langName} dengan Markdown rapi. ${depthRule}`,
       user:
-        `Pertanyaan / Permintaan Pengguna:\n"${questionText}"\n\n` +
-        `Jawab dan jabarkan secara menyeluruh berdasarkan dokumen berikut:\n\n${docsBlock}`,
+        `=== POTONGAN RELEVAN DOKUMEN (TOP-K RAG) ===\n${docsBlock}\n\n` +
+        `Permintaan:\n${questionText}`,
     };
   }
 
-  if (mode === 'contract') {
-    return {
-      expectJson: false,
-      system:
-        `Kamu adalah analis dokumen hukum & kontrak profesional. Tulis jawaban rapi dalam ${langName} menggunakan Markdown terstruktur. ${depthRule}`,
-      user:
-        `Bedah dokumen kontrak/perjanjian/SOP berikut secara menyeluruh:\n` +
-        `## Gambaran Umum Dokumen\n## Para Pihak & Peran\n## Tanggal, Durasi, Nilai & Tenggat Penting\n## Hak & Kewajiban Utama\n## Pasal Berisiko, Denda & Hal Perlu Diwaspadai\n## Rekomendasi Sebelum Menyetujui\n` +
-        (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan untuk: "${extraQ}"\n\n` : '\n') +
-        docsBlock,
-    };
-  }
+  const modeTemplates = {
+    contract:
+      `Bedah dokumen kontrak/perjanjian/SOP berikut:\n` +
+      `## Gambaran Umum & Para Pihak\n## Nilai, Tanggal & Tenggat Penting\n## Hak & Kewajiban Utama\n## Pasal Berisiko, Denda & Poin Kritis\n## Rekomendasi Sebelum Menyetujui` +
+      (extraQ ? `\n## Jawaban Pertanyaan Khusus\nFokus: ${extraQ}` : ''),
+    study:
+      `Ubah dokumen berikut menjadi catatan riset & belajar terstruktur:\n` +
+      `## Topik & Tujuan Utama\n## Konsep & Istilah Kunci\n## Penjabaran Rinci Per Bagian\n## Data, Rumus & Fakta Penting\n## 5 Soal Kisi-Kisi & Pembahasan` +
+      (extraQ ? `\n## Jawaban Pertanyaan Khusus\nFokus: ${extraQ}` : ''),
+    summary:
+      `Bedah dan jabarkan isi dokumen berikut secara terstruktur:\n` +
+      `## Ringkasan Eksekutif\n## Penjabaran Rinci Per Bagian / Topik\n## Daftar Angka, Kuota, Biaya & Tanggal Penting\n## Hal Krusial & Tindak Lanjut` +
+      (extraQ ? `\n## Jawaban Pertanyaan Khusus\nFokus: ${extraQ}` : ''),
+  };
 
-  if (mode === 'study') {
+  const taskInstruction = modeTemplates[mode] || modeTemplates.summary;
+
+  if (usePromptCachePrefix && staticPrefix) {
     return {
       expectJson: false,
-      system:
-        `Kamu adalah tutor akademik yang cerdas dan detail. Tulis catatan belajar dalam ${langName} menggunakan Markdown terstruktur. ${depthRule}`,
-      user:
-        `Ubah dokumen berikut menjadi catatan belajar lengkap:\n` +
-        `## Topik & Tujuan\n## Konsep & Istilah Kunci\n## Penjabaran Rinci Per Bagian\n## Rumus, Data & Fakta Penting\n## 5 Pertanyaan Kisi-Kisi & Pembahasan\n` +
-        (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan untuk: "${extraQ}"\n\n` : '\n') +
-        docsBlock,
+      system: staticPrefix,
+      user: `${taskInstruction}\n\n(${isDetailed ? 'Jabarkan rinci, lengkap, langsung ke inti tanpa mengulang instruksi, sertakan sitasi [Hal. X].' : 'Ringkas padat dengan sitasi [Hal. X].'})`,
     };
   }
 
   return {
     expectJson: false,
     system:
-      `Kamu adalah analis dokumen profesional yang menjelaskan isi dokumen secara menyeluruh, runtut, dan jelas. ` +
-      `Tulis dalam ${langName} menggunakan Markdown terstruktur (heading ##, bullet, bold, dan tabel Markdown jika ada daftar/formasi/jadwal). ${depthRule}`,
-    user:
-      `Bedah dan jabarkan isi dokumen berikut secara lengkap:\n` +
-      `## Ringkasan Menyeluruh\n## Penjabaran Rinci Per Bagian / Topik\n## Daftar Angka, Kuota, Biaya & Tanggal Penting\n## Hal Krusial & Tindak Lanjut\n` +
-      (extraQ ? `## Jawaban Pertanyaan Khusus\nJabarkan untuk: "${extraQ}"\n\n` : '\n') +
-      docsBlock,
+      `Kamu adalah analis dokumen profesional yang menulis dalam ${langName} dengan Markdown terstruktur. ${depthRule}`,
+    user: `${taskInstruction}\n\n=== ISI DOKUMEN ===\n${docsBlock}`,
   };
 }
 
@@ -387,13 +784,9 @@ function parseAiJson(rawText) {
   return JSON.parse(slice);
 }
 
-/**
- * Parse OpenAI-compatible SSE stream into live text chunks (gracefully falls back to plain JSON)
- */
 async function readOpenAiResponseStream(res, onChunk) {
   const contentType = String(res.headers.get('content-type') || '').toLowerCase();
 
-  // If server returned regular JSON instead of SSE stream
   if (!contentType.includes('text/event-stream') || !res.body) {
     const rawText = await res.text().catch(() => '');
     let data = {};
@@ -456,8 +849,60 @@ async function readOpenAiResponseStream(res, onChunk) {
   return { text: finalText, rawText: finalText, finishReason };
 }
 
+/**
+ * Resolve model according to Pillar 4 (separate lightweight indexing/map model vs main synthesis model)
+ */
+function resolveModel(aiCfg, { isPro = false, taskType = 'main' } = {}) {
+  const defaultModel =
+    aiCfg.provider === 'gemini'
+      ? aiCfg.geminiModel || 'gemini-2.5-flash'
+      : aiCfg.openaiModel || 'gpt-4o-mini';
+
+  if (taskType === 'fast') {
+    return aiCfg.fastModel || (isPro && aiCfg.proModel) || defaultModel;
+  }
+  return (isPro && aiCfg.proModel) || defaultModel;
+}
+
+function groupPagesIntoBatches(pages, batchChars = 11000, maxBatches = 6) {
+  const batches = [];
+  let current = [];
+  let len = 0;
+
+  for (const p of pages) {
+    const plen = p.text.length + 24;
+    if (current.length > 0 && len + plen > batchChars) {
+      batches.push(current);
+      current = [];
+      len = 0;
+    }
+    current.push(p);
+    len += plen;
+  }
+  if (current.length > 0) batches.push(current);
+
+  if (batches.length <= maxBatches) return batches;
+
+  // Evenly select maxBatches batches covering start, middle, and end of the huge PDF
+  const sampled = [];
+  for (let i = 0; i < maxBatches; i += 1) {
+    const idx = Math.round((i * (batches.length - 1)) / (maxBatches - 1));
+    if (!sampled.includes(batches[idx])) sampled.push(batches[idx]);
+  }
+  return sampled;
+}
+
 function createAiDocumentService(cfg = config, deps = {}) {
-  async function defaultCallAi({ system, user, history = [], expectJson = false, isPro = false, onChunk = null }) {
+  async function defaultCallAi({
+    system,
+    user,
+    history = [],
+    expectJson = false,
+    isPro = false,
+    taskType = 'main',
+    maxTokens = 4096,
+    onChunk = null,
+  }) {
     const aiCfg = cfg.ai || {};
     if (!aiCfg.configured) {
       throw new Error(
@@ -465,6 +910,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       );
     }
 
+    const model = resolveModel(aiCfg, { isPro, taskType });
     const timeoutMs = Math.max(15000, Number(aiCfg.timeoutMs || 170000));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -472,7 +918,6 @@ function createAiDocumentService(cfg = config, deps = {}) {
 
     try {
       if (aiCfg.provider === 'gemini') {
-        const model = (isPro && aiCfg.proModel) || aiCfg.geminiModel || 'gemini-2.5-flash';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
           model
         )}:generateContent?key=${encodeURIComponent(aiCfg.geminiApiKey)}`;
@@ -490,8 +935,8 @@ function createAiDocumentService(cfg = config, deps = {}) {
           system_instruction: { parts: [{ text: system }] },
           contents,
           generationConfig: {
-            temperature: expectJson ? 0.1 : 0.3,
-            maxOutputTokens: 4096,
+            temperature: expectJson ? 0.1 : 0.25,
+            maxOutputTokens: maxTokens,
             ...(expectJson ? { responseMimeType: 'application/json' } : {}),
           },
         };
@@ -519,7 +964,6 @@ function createAiDocumentService(cfg = config, deps = {}) {
       }
 
       // OpenAI-compatible (OpenAI, OpenRouter, Groq, DeepSeek, 9router VPS)
-      const model = (isPro && aiCfg.proModel) || aiCfg.openaiModel || 'gpt-4o-mini';
       const url = `${aiCfg.baseUrl}/chat/completions`;
       const headers = { 'Content-Type': 'application/json' };
       if (aiCfg.openaiApiKey) headers.Authorization = `Bearer ${aiCfg.openaiApiKey}`;
@@ -533,13 +977,12 @@ function createAiDocumentService(cfg = config, deps = {}) {
       }
       messages.push({ role: 'user', content: user });
 
-      // Enable real-time token streaming for prose answers when onChunk is supplied (fast TTFT!)
       const useStream = Boolean(onChunk && !expectJson);
       const body = {
         model,
         stream: useStream,
-        temperature: expectJson ? 0.1 : 0.3,
-        max_tokens: 4096,
+        temperature: expectJson ? 0.1 : 0.25,
+        max_tokens: maxTokens,
         messages,
       };
 
@@ -577,13 +1020,9 @@ function createAiDocumentService(cfg = config, deps = {}) {
     } catch (err) {
       const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
       if (err && (err.name === 'AbortError' || String(err.message || '').toLowerCase().includes('aborted'))) {
-        console.error(
-          `[AI Dokumen] Timeout setelah ${elapsedSec}s pada provider=${aiCfg.provider} model=${
-            (isPro && aiCfg.proModel) || (aiCfg.provider === 'gemini' ? aiCfg.geminiModel : aiCfg.openaiModel)
-          }`
-        );
+        console.error(`[AI Dokumen] Timeout setelah ${elapsedSec}s pada provider=${aiCfg.provider} model=${model}`);
         throw new Error(
-          `Waktu tunggu AI habis (${elapsedSec} detik). Gunakan model flash/cepat di 9router atau set AI_PRO_MODEL di .env.`
+          `Waktu tunggu AI habis (${elapsedSec} detik). Gunakan model flash/cepat di 9router atau set AI_PRO_MODEL / AI_FAST_MODEL di .env.`
         );
       }
       throw err;
@@ -595,6 +1034,84 @@ function createAiDocumentService(cfg = config, deps = {}) {
   const callAi = deps.callAi || defaultCallAi;
   const extractText = deps.extractText || extractTextFromPdf;
 
+  async function runMapReduceSummary({
+    pages,
+    mode,
+    language,
+    detailLevel,
+    customQuestion,
+    isPro,
+    onStage,
+    onChunk,
+  }) {
+    const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
+    const batches = groupPagesIntoBatches(pages, 11000, 6);
+    const sectionNotes = new Array(batches.length);
+
+    const runBatch = async (batchIdx) => {
+      const batch = batches[batchIdx];
+      const firstP = batch[0].pageNumber;
+      const lastP = batch[batch.length - 1].pageNumber;
+      const batchText = batch.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
+
+      const mapRes = await callAi({
+        system:
+          `Kamu adalah asisten ekstraksi inti dokumen yang sangat ringkas dan akurat. ` +
+          `Buat ringkasan padat dalam ${langName} dari bagian dokumen (Hal. ${firstP}-${lastP}) dengan mempertahankan SEMUA fakta, angka, syarat, tanggal, pasal/poin penting, dan sitasi [Hal. X]. ` +
+          `Jawab langsung ke poin temuan tanpa basa-basi.`,
+        user: batchText,
+        expectJson: false,
+        isPro,
+        taskType: 'fast',
+        maxTokens: 1200,
+      });
+
+      sectionNotes[batchIdx] = `### Ringkasan Bagian ${batchIdx + 1} (Hal. ${firstP}-${lastP})\n${mapRes.text}`;
+    };
+
+    // Execute Map phase with concurrency = 3 for speed without overloading 9router
+    const concurrency = 3;
+    let completed = 0;
+    for (let start = 0; start < batches.length; start += concurrency) {
+      const slice = [];
+      for (let idx = start; idx < Math.min(batches.length, start + concurrency); idx += 1) {
+        slice.push(
+          runBatch(idx).then(() => {
+            completed += 1;
+            if (onStage) {
+              onStage(`Map-Reduce: meringkas bagian ${completed}/${batches.length} (model cepat)...`);
+            }
+          })
+        );
+      }
+      await Promise.all(slice);
+    }
+
+    if (onStage) {
+      onStage('Map-Reduce: menyusun sintesis akhir secara menyeluruh...');
+    }
+
+    const combinedNotes = sectionNotes.filter(Boolean).join('\n\n');
+    const reducePrompt = buildPrompt({
+      mode,
+      language,
+      detailLevel,
+      customQuestion,
+      docsBlock: combinedNotes,
+      usePromptCachePrefix: false,
+      staticPrefix: null,
+    });
+
+    const finalRes = await callAi({
+      ...reducePrompt,
+      isPro,
+      taskType: 'main',
+      onChunk,
+    });
+
+    return { ...finalRes, mapBatches: batches.length };
+  }
+
   async function analyzeDocuments(files, options = {}) {
     const mode = AI_MODES[options.mode] ? options.mode : 'qa';
     const language = options.language === 'en' ? 'en' : 'id';
@@ -603,13 +1120,14 @@ function createAiDocumentService(cfg = config, deps = {}) {
     const customQuestion = String(options.customQuestion || '').trim();
     const isPro = Boolean(options.isPro);
     const onChunk = typeof options.onChunk === 'function' ? options.onChunk : null;
+    const onStage = typeof options.onStage === 'function' ? options.onStage : null;
 
     if (!files || files.length === 0) {
       throw new Error('Unggah minimal 1 dokumen PDF terlebih dahulu.');
     }
 
-    const extractedDocs = [];
-    const allPages = [];
+    const stripReferences = !REFERENCES_QUERY_REGEX.test(customQuestion);
+    const allRawPages = [];
     let anyTruncated = false;
     let anyOcr = false;
     let totalSourcePages = 0;
@@ -633,36 +1151,109 @@ function createAiDocumentService(cfg = config, deps = {}) {
           : [{ pageNumber: 1, text: info.text }];
 
       for (const p of pagesArr) {
-        allPages.push({
-          pageNumber: allPages.length + 1,
+        allRawPages.push({
+          pageNumber: allRawPages.length + 1,
           sourcePage: p.pageNumber,
           filename: file.originalname,
           text: p.text,
         });
       }
-
-      extractedDocs.push({
-        filename: file.originalname,
-        ...info,
-        pages: pagesArr,
-      });
     }
 
-    const promptBudget =
-      mode === 'qa' && customQuestion
-        ? Number(cfg.ai?.qaMaxChars || 18000)
-        : Number(cfg.ai?.maxChars || 30000);
-
-    const prompt = buildPrompt({
-      mode,
-      language,
-      detailLevel,
-      customQuestion,
-      documents: extractedDocs,
-      maxChars: promptBudget,
+    // Pillar 1: Pre-process & clean noise (headers, footers, page numbers, references, wide tables)
+    const { pages: cleanedPages, stats: cleanStats } = cleanAndPreprocessPages(allRawPages, {
+      stripReferences,
     });
 
-    const aiRes = await callAi({ ...prompt, isPro, onChunk });
+    // Pillar 2: Build semantic local RAG chunk index (~500-650 tokens/chunk)
+    const chunkChars = Number(cfg.ai?.chunkChars || 2200);
+    const topK = Number(cfg.ai?.ragTopK || 5);
+    const qaBudget = Number(cfg.ai?.qaMaxChars || 14000);
+    const cacheMaxChars = Number(cfg.ai?.promptCacheMaxChars || 12000);
+    const mapReduceThreshold = Number(cfg.ai?.mapReduceThresholdChars || 24000);
+    const chunks = buildRagChunks(cleanedPages, { targetChars: chunkChars });
+
+    const fullCleanText = cleanedPages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
+    const fitsPromptCache = fullCleanText.length <= cacheMaxChars;
+    const staticCachePrefix = fitsPromptCache
+      ? buildStaticDocumentSystemPrefix(fullCleanText, language)
+      : null;
+
+    let aiRes;
+    let strategy = 'rag-top-k';
+    let chunksUsed = chunks.length;
+
+    const isWholeDocSynthesis =
+      mode === 'summary' ||
+      mode === 'contract' ||
+      mode === 'study' ||
+      (mode === 'qa' && !customQuestion);
+
+    if (mode === 'invoice') {
+      strategy = 'invoice-extract';
+      const docsBlock = fullCleanText.slice(0, Number(cfg.ai?.maxChars || 30000));
+      const prompt = buildPrompt({
+        mode,
+        language,
+        detailLevel,
+        customQuestion,
+        docsBlock,
+        usePromptCachePrefix: false,
+      });
+      aiRes = await callAi({ ...prompt, isPro, taskType: 'fast', onChunk: null });
+    } else if (isWholeDocSynthesis && fullCleanText.length > mapReduceThreshold && cleanedPages.length >= 4) {
+      // Pillar 3B: Hierarchical Map-Reduce for long documents
+      strategy = 'map-reduce';
+      aiRes = await runMapReduceSummary({
+        pages: cleanedPages,
+        mode,
+        language,
+        detailLevel,
+        customQuestion,
+        isPro,
+        onStage,
+        onChunk,
+      });
+    } else if (fitsPromptCache) {
+      // Pillar 3A: Static prefix at the top of system prompt for automatic Prompt Caching!
+      strategy = 'prompt-cache';
+      const prompt = buildPrompt({
+        mode,
+        language,
+        detailLevel,
+        customQuestion,
+        docsBlock: fullCleanText,
+        usePromptCachePrefix: true,
+        staticPrefix: staticCachePrefix,
+      });
+      aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
+    } else {
+      // Pillar 2: Top-K BM25 RAG retrieval (sends only Top-K chunks instead of whole PDF!)
+      strategy = 'rag-top-k';
+      const ragRes = retrieveTopKChunks(chunks, customQuestion, { topK, maxChars: qaBudget });
+      chunksUsed = ragRes.selectedChunks.length;
+      const prompt = buildPrompt({
+        mode,
+        language,
+        detailLevel,
+        customQuestion,
+        docsBlock: ragRes.context,
+        usePromptCachePrefix: false,
+      });
+      aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
+    }
+
+    const ragStats = {
+      strategy,
+      rawChars: cleanStats.rawChars,
+      cleanedChars: cleanStats.cleanedChars,
+      savedPct: cleanStats.savedPct,
+      strippedRefsPages: cleanStats.strippedRefsPages,
+      compactedTableRows: cleanStats.compactedTableRows,
+      chunksTotal: chunks.length,
+      chunksUsed,
+      promptCacheEnabled: Boolean(staticCachePrefix),
+    };
 
     if (mode === 'invoice') {
       let parsed;
@@ -685,7 +1276,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
         markdown: summaryMd,
         invoiceRows: rows,
         csvBuffer,
-        pages: allPages,
+        pages: cleanedPages,
+        chunks,
+        staticCachePrefix,
+        ragStats,
         totalSourcePages,
         totalAnalyzedPages,
         truncated: anyTruncated,
@@ -701,7 +1295,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
       markdown: aiRes.text,
       invoiceRows: null,
       csvBuffer: null,
-      pages: allPages,
+      pages: cleanedPages,
+      chunks,
+      staticCachePrefix,
+      ragStats,
       totalSourcePages,
       totalAnalyzedPages,
       truncated: anyTruncated,
@@ -709,31 +1306,78 @@ function createAiDocumentService(cfg = config, deps = {}) {
     };
   }
 
-  async function chatWithDocument({ pages = [], contextText = '', question, history = [], language = 'id', isPro = false, onChunk = null }) {
+  async function chatWithDocument({
+    pages = [],
+    chunks = [],
+    staticCachePrefix = null,
+    contextText = '',
+    question,
+    history = [],
+    language = 'id',
+    isPro = false,
+    onChunk = null,
+  }) {
     const q = String(question || '').trim();
     if (!q) {
       throw new Error('Tulis pertanyaan tentang isi PDF terlebih dahulu.');
     }
+
     const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
-    const qaBudget = Number(cfg.ai?.qaMaxChars || 18000);
-    const focusedContext =
-      Array.isArray(pages) && pages.length > 0
-        ? selectRelevantContext(pages, q, qaBudget)
-        : String(contextText || '').slice(0, qaBudget);
+    const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
+
+    // Pillar 3A: If the compact document uses Prompt Caching, keep the IDENTICAL static system prefix!
+    if (staticCachePrefix) {
+      const aiRes = await callAi({
+        system: staticCachePrefix,
+        user: q,
+        history: recentHistory,
+        expectJson: false,
+        isPro,
+        taskType: 'main',
+        onChunk,
+      });
+      return {
+        answer: aiRes.text,
+        provider: aiRes.provider,
+        model: aiRes.model,
+        strategy: 'prompt-cache',
+      };
+    }
+
+    // Pillar 2: Top-K BM25 Chunk Retrieval (3-5 chunks only, never re-upload full PDF!)
+    const topK = Number(cfg.ai?.ragTopK || 5);
+    const qaBudget = Number(cfg.ai?.qaMaxChars || 14000);
+    const activeChunks =
+      Array.isArray(chunks) && chunks.length > 0
+        ? chunks
+        : Array.isArray(pages) && pages.length > 0
+        ? buildRagChunks(pages, { targetChars: Number(cfg.ai?.chunkChars || 2200) })
+        : [];
+
+    let focusedContext = '';
+    let chunksUsed = 0;
+    if (activeChunks.length > 0) {
+      const ragRes = retrieveTopKChunks(activeChunks, q, { topK, maxChars: qaBudget });
+      focusedContext = ragRes.context;
+      chunksUsed = ragRes.selectedChunks.length;
+    } else {
+      focusedContext = String(contextText || '').slice(0, qaBudget);
+    }
 
     const system =
-      `Kamu adalah asisten bedah dokumen PDF yang cepat, teliti, dan komunikatif. ` +
-      `Jawab pertanyaan pengguna secara LENGKAP, JELAS, dan MENDALAM dalam ${langName} menggunakan format Markdown rapi (heading, bullet, bold, nomor halaman [Hal. X], dan tabel Markdown bila ada daftar/jadwal/formasi). ` +
-      `Dasarkan seluruh jawaban HANYA pada kutipan halaman dokumen di bawah ini; jika detail tidak ada di kutipan dokumen, katakan jujur.\n\n` +
-      `KUTIPAN RELEVAN DOKUMEN PDF:\n${focusedContext}`;
+      `Kamu adalah asisten riset PDF yang cepat, akurat, dan efisien. ` +
+      `Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang pertanyaan pengguna. ` +
+      `Sertakan sitasi halaman ringkas seperti [Hal. X] dan gunakan Markdown rapi (bullet/tabel padat jika relevan). ` +
+      `Dasarkan jawaban HANYA pada potongan dokumen Top-${topK} berikut; jika tidak ada, nyatakan singkat tidak ditemukan di dokumen.\n\n` +
+      `=== POTONGAN RELEVAN DOKUMEN (TOP-K RAG) ===\n${focusedContext}`;
 
-    const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
     const aiRes = await callAi({
       system,
       user: q,
       history: recentHistory,
       expectJson: false,
       isPro,
+      taskType: 'main',
       onChunk,
     });
 
@@ -741,6 +1385,9 @@ function createAiDocumentService(cfg = config, deps = {}) {
       answer: aiRes.text,
       provider: aiRes.provider,
       model: aiRes.model,
+      strategy: 'rag-top-k',
+      chunksUsed,
+      chunksTotal: activeChunks.length,
     };
   }
 
@@ -757,12 +1404,18 @@ function createAiDocumentService(cfg = config, deps = {}) {
           ? cfg.ai.openaiModel
           : null,
       proModel: cfg.ai && cfg.ai.proModel ? cfg.ai.proModel : null,
+      fastModel: cfg.ai && cfg.ai.fastModel ? cfg.ai.fastModel : null,
+      ragTopK: cfg.ai ? cfg.ai.ragTopK : 5,
       freeDailyQuota: cfg.ai ? cfg.ai.freeDailyQuota : 1,
       freeMaxPages: cfg.ai ? cfg.ai.freeMaxPages : 5,
       freeFollowups: cfg.ai ? cfg.ai.freeFollowups : 2,
     }),
     analyzeDocuments,
     chatWithDocument,
+    cleanAndPreprocessPages,
+    compactTablesInText,
+    buildRagChunks,
+    retrieveTopKChunks,
     selectRelevantContext,
     buildInvoiceCsv,
   };
@@ -771,6 +1424,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
 module.exports = {
   AI_MODES,
   extractTextFromPdf,
+  cleanAndPreprocessPages,
+  compactTablesInText,
+  buildRagChunks,
+  retrieveTopKChunks,
   selectRelevantContext,
   buildInvoiceCsv,
   createAiDocumentService,

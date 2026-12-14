@@ -10,7 +10,13 @@ const { createStorage } = require('../src/services/storage');
 const { createMemoryDb } = require('../src/db');
 const authService = require('../src/services/auth');
 const { createMidtransService } = require('../src/services/midtrans');
-const { createAiDocumentService, selectRelevantContext } = require('../src/services/aiDocument');
+const {
+  createAiDocumentService,
+  cleanAndPreprocessPages,
+  buildRagChunks,
+  retrieveTopKChunks,
+  selectRelevantContext,
+} = require('../src/services/aiDocument');
 const baseConfig = require('../src/config');
 
 async function generateTestImage(width = 1600, height = 1200) {
@@ -267,7 +273,38 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     },
   };
 
-  // 0. Unit check: Smart Page Retrieval (Mini-RAG) picks matching page under tight char budget
+  // 0. Unit checks for all 4 PDF Research / RAG Token-Efficiency Pillars
+  // 0a. Pillar 1: Pre-processing (strip repeating header/footer, page numbers, References, compact wide tables)
+  const noisyPages = [
+    {
+      pageNumber: 1,
+      text: 'JURNAL RISET AI INDONESIA VOL 12\n1\nPendahuluan: Riset efisiensi token pada sistem RAG.\nModel          Token Input     Latensi\nFull Context   45000           28 dtk\nRAG Top-5      3200            2.4 dtk\n© 2026 Penerbit Jurnal Nasional',
+    },
+    {
+      pageNumber: 2,
+      text: 'JURNAL RISET AI INDONESIA VOL 12\nPage 2 of 5\nMetodologi: Chunking 600 token dengan BM25 dan reranker.\n© 2026 Penerbit Jurnal Nasional',
+    },
+    {
+      pageNumber: 3,
+      text: 'JURNAL RISET AI INDONESIA VOL 12\n- 3 -\nHasil Eksperimen: Penghematan biaya mencapai 85% dibanding full context.\n© 2026 Penerbit Jurnal Nasional',
+    },
+    {
+      pageNumber: 4,
+      text: 'JURNAL RISET AI INDONESIA VOL 12\n4\nDaftar Pustaka\n[1] Vaswani et al. 2017 Attention is All You Need.\n[2] Lewis et al. 2020 Retrieval-Augmented Generation.\n© 2026 Penerbit Jurnal Nasional',
+    },
+    {
+      pageNumber: 5,
+      text: 'JURNAL RISET AI INDONESIA VOL 12\n5\n[3] Robertson & Zaragoza 2009 BM25 Probabilistic Relevance Framework.\n© 2026 Penerbit Jurnal Nasional',
+    },
+  ];
+  const cleanedRes = cleanAndPreprocessPages(noisyPages, { stripReferences: true });
+  assert.strictEqual(cleanedRes.pages.length, 3, 'Halaman Daftar Pustaka harus otomatis dipangkas');
+  assert.ok(!cleanedRes.pages[0].text.includes('JURNAL RISET AI INDONESIA'), 'Header berulang harus dibuang');
+  assert.ok(!cleanedRes.pages[0].text.includes('© 2026 Penerbit'), 'Footer copyright berulang harus dibuang');
+  assert.ok(cleanedRes.pages[0].text.includes('| Model | Token Input | Latensi |'), 'Tabel lebar harus dipadatkan jadi Markdown');
+  assert.ok(cleanedRes.stats.savedPct >= 35, 'Pre-processing harus menghemat karakter/token signifikan');
+
+  // 0b. Pillar 2: Smart Chunking + BM25 Top-K Retrieval
   const samplePages = [
     { pageNumber: 1, text: 'Pengumuman Resmi Rekrutmen Calon Pegawai Negeri Sipil Tahun 2026.' },
     { pageNumber: 2, text: 'Ketentuan umum pendaftaran akun SSCASN dan jadwal seleksi administrasi.' },
@@ -275,11 +312,65 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     { pageNumber: 4, text: 'Formasi Jaksa Ahli Pertama membutuhkan kualifikasi S1 Ilmu Hukum IPK minimal 3.00.' },
     { pageNumber: 5, text: 'Tata cara sanggah hasil seleksi administrasi dan jadwal ujian SKD.' },
   ];
+  const sampleChunks = buildRagChunks(samplePages, { targetChars: 300 });
+  const topKRes = retrieveTopKChunks(sampleChunks, 'kualifikasi formasi jaksa ahli pertama s1 hukum', { topK: 2, maxChars: 600 });
+  assert.strictEqual(topKRes.selectedChunks.length, 2, 'RAG harus membatasi output ke Top-K chunk');
+  assert.ok(topKRes.context.includes('[Halaman 4]') && topKRes.context.includes('S1 Ilmu Hukum'));
   const ragPicked = selectRelevantContext(samplePages, 'kualifikasi formasi jaksa ahli pertama s1 hukum', 220);
   assert.ok(ragPicked.includes('[Halaman 4]'), 'Mini-RAG harus memilih halaman yang paling relevan dengan pertanyaan');
-  assert.ok(ragPicked.includes('S1 Ilmu Hukum'), 'Mini-RAG harus menyertakan isi halaman relevan');
-  console.log('✓ [AI Mini-RAG] Smart Page Retrieval OK');
 
+  // 0c. Pillar 3 & 4: Map-Reduce hierarchical summary using AI_FAST_MODEL (map) + AI_PRO_MODEL (reduce)
+  const mapReduceCalls = [];
+  const mapReduceService = createAiDocumentService(
+    {
+      ...cfg,
+      ai: {
+        configured: true,
+        provider: 'openai',
+        openaiModel: 'gpt-4o-mini',
+        proModel: 'gpt-4o-pro',
+        fastModel: 'gpt-4o-nano',
+        promptCacheMaxChars: 400,
+        mapReduceThresholdChars: 800,
+        chunkChars: 300,
+        ragTopK: 3,
+      },
+    },
+    {
+      async extractText() {
+        const longPages = [];
+        for (let p = 1; p <= 6; p += 1) {
+          longPages.push({
+            pageNumber: p,
+            text: `Bab ${p}: Pembahasan riset bagian ${p}. ` + 'Fakta penting eksperimen ke-' + p + ' '.repeat(2) + 'x'.repeat(220),
+          });
+        }
+        return {
+          text: longPages.map((x) => x.text).join('\n\n'),
+          pages: longPages,
+          totalPages: 6,
+          analyzedPages: 6,
+          truncated: false,
+          usedOcr: false,
+        };
+      },
+      async callAi({ taskType, isPro }) {
+        const model = taskType === 'fast' ? 'gpt-4o-nano' : isPro ? 'gpt-4o-pro' : 'gpt-4o-mini';
+        mapReduceCalls.push({ taskType, model });
+        return { provider: 'openai', model, text: `Ringkasan (${taskType}) [Hal. 1]` };
+      },
+    }
+  );
+  const mrResult = await mapReduceService.analyzeDocuments(
+    [{ originalname: 'jurnal-panjang.pdf', buffer: pdfBuf }],
+    { mode: 'summary', isPro: true }
+  );
+  assert.strictEqual(mrResult.ragStats.strategy, 'map-reduce', 'Dokumen panjang harus memicu strategi Map-Reduce');
+  assert.ok(mapReduceCalls.some((c) => c.taskType === 'fast' && c.model === 'gpt-4o-nano'), 'Fase Map harus memakai AI_FAST_MODEL');
+  assert.ok(mapReduceCalls.some((c) => c.taskType === 'main' && c.model === 'gpt-4o-pro'), 'Fase Reduce harus memakai AI_PRO_MODEL');
+  console.log('✓ [AI RAG 4-Pillar] Pre-processing + BM25 Top-K + Map-Reduce + Fast/Main Model Split OK');
+
+  const capturedChatSystems = [];
   const mockAiService = createAiDocumentService(
     {
       ...cfg,
@@ -288,11 +379,16 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
         provider: 'gemini',
         geminiModel: 'gemini-2.5-flash',
         proModel: 'gemini-2.5-pro-fast',
+        fastModel: 'gemini-2.5-flash-lite',
         freeDailyQuota: 1,
         freeMaxPages: 2,
         proMaxPages: 100,
         maxChars: 30000,
-        qaMaxChars: 18000,
+        qaMaxChars: 14000,
+        ragTopK: 5,
+        chunkChars: 2200,
+        promptCacheMaxChars: 12000,
+        mapReduceThresholdChars: 24000,
       },
     },
     {
@@ -317,8 +413,14 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
           usedOcr: false,
         };
       },
-      async callAi({ expectJson, isPro, onChunk }) {
-        const chosenModel = isPro ? 'gemini-2.5-pro-fast' : 'gemini-2.5-flash';
+      async callAi({ system, expectJson, isPro, taskType, onChunk }) {
+        const chosenModel =
+          taskType === 'fast'
+            ? 'gemini-2.5-flash-lite'
+            : isPro
+            ? 'gemini-2.5-pro-fast'
+            : 'gemini-2.5-flash';
+        if (!expectJson) capturedChatSystems.push(system);
         if (expectJson) {
           return {
             provider: 'gemini',
@@ -345,13 +447,13 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
           };
         }
         if (onChunk) {
-          onChunk('## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya...');
+          onChunk('## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya [Hal. 1]...');
           await new Promise((r) => setTimeout(r, 40));
         }
         return {
           provider: 'gemini',
           model: chosenModel,
-          text: '## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya sebesar Rp 1.500.000.\n## Poin-Poin Utama\n- Nomor INV-2026-001\n- Jatuh tempo 24 Des 2026',
+          text: '## Ringkasan Eksekutif\nDokumen tagihan PT Maju Jaya sebesar Rp 1.500.000 [Hal. 1].\n## Poin-Poin Utama\n- Nomor INV-2026-001 [Hal. 1]\n- Jatuh tempo 24 Des 2026 [Hal. 2]',
         };
       },
     }
@@ -417,7 +519,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(aiFree1.aiResult.truncatedForFree, true, 'Free user harus dibatasi ke halaman awal');
     assert.ok(aiFree1.aiResult.sessionId, 'Harus mengembalikan sessionId untuk follow-up chat');
 
-    // Follow-up 1 & 2 succeed for Free user
+    // Follow-up 1 & 2 succeed for Free user (and verify Prompt Caching identical static prefix across turns!)
     for (let k = 1; k <= 2; k += 1) {
       const chatRes = await fetch(`${baseUrl}/api/ai/chat`, {
         method: 'POST',
@@ -426,6 +528,12 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
       });
       assert.strictEqual(chatRes.status, 200, `Follow-up #${k} harus berhasil`);
     }
+    assert.ok(capturedChatSystems.length >= 3);
+    assert.strictEqual(
+      capturedChatSystems[0],
+      capturedChatSystems[1],
+      'Prompt Caching harus menjaga prefix system identik di setiap pertanyaan pada dokumen yang sama'
+    );
 
     // Follow-up 3 blocked with AI_FOLLOWUP_LIMIT
     const chat3Res = await fetch(`${baseUrl}/api/ai/chat`, {
@@ -614,7 +722,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     }
     assert.ok(aiInv, 'Async AI job harus selesai');
     assert.strictEqual(aiInv.aiResult.truncatedForFree, false);
-    assert.strictEqual(aiInv.aiResult.model, 'gemini-2.5-pro-fast', 'User Pro harus memakai AI_PRO_MODEL');
+    assert.strictEqual(aiInv.aiResult.model, 'gemini-2.5-flash-lite', 'Ekstrak Invoice ringan harus memakai AI_FAST_MODEL');
     assert.strictEqual(aiInv.aiResult.invoiceRows.length, 1);
     assert.ok(aiInv.files.some((f) => f.outputName.endsWith('.csv')), 'Harus menghasilkan file Excel .csv');
 

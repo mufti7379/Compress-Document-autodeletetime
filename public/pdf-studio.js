@@ -1481,6 +1481,17 @@
         `<span class="pill">${ai.totalAnalyzedPages}/${ai.totalSourcePages} halaman</span>`,
       ];
       if (ai.usedOcr) pills.push(`<span class="pill pill-success">OCR Scan Otomatis</span>`);
+      if (ai.ragStats) {
+        const stratMap = {
+          'rag-top-k': `RAG Top-${ai.ragStats.chunksUsed}/${ai.ragStats.chunksTotal} chunk`,
+          'prompt-cache': 'Prompt Cache',
+          'map-reduce': 'Map-Reduce',
+          'invoice-extract': 'Ekstrak Cepat',
+        };
+        const stratLabel = stratMap[ai.ragStats.strategy] || ai.ragStats.strategy;
+        const savedInfo = ai.ragStats.savedPct > 0 ? ` · Bersih -${ai.ragStats.savedPct}%` : '';
+        pills.push(`<span class="pill pill-success">${escapeHtml(stratLabel + savedInfo)}</span>`);
+      }
       if (ai.model) pills.push(`<span class="pill">${escapeHtml(ai.model)}</span>`);
       els.aiMetaPills.innerHTML = pills.join('');
 
