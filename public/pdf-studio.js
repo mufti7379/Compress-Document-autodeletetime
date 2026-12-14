@@ -1569,7 +1569,9 @@
       if (ai.ragStats) {
         const stratMap = {
           'rag-top-k': `RAG Top-${ai.ragStats.chunksUsed}/${ai.ragStats.chunksTotal} chunk`,
+          'rag-top-k+web': `RAG Top-${ai.ragStats.chunksUsed}/${ai.ragStats.chunksTotal} + Web`,
           'prompt-cache': 'Prompt Cache',
+          'prompt-cache+web': 'Prompt Cache + Web',
           'map-reduce': 'Map-Reduce',
           'web-search': 'AI Web Search',
           'invoice-extract': 'Ekstrak Cepat',

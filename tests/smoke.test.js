@@ -791,6 +791,11 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.ok(proChatDone && proChatDone.model === 'gemini-2.5-pro-fast', 'Pro chat harus memakai AI_PRO_MODEL');
     assert.strictEqual(sawPartial, true, 'Polling async AI harus meneruskan live partialText');
     assert.ok(Array.isArray(proChatDone.webSources) && proChatDone.webSources.length >= 2, 'Hybrid Web Search harus mengembalikan webSources');
+    const lastSystemPrompt = capturedChatSystems[capturedChatSystems.length - 1] || '';
+    assert.ok(
+      lastSystemPrompt.includes('Pengayaan Eksternal') && !lastSystemPrompt.includes('HANYA pada isi dokumen'),
+      'Hybrid Web Search pada PDF pendek (Prompt Cache) TIDAK boleh diblokir aturan HANYA isi dokumen'
+    );
 
     // Pro User runs Standalone AI Web Search (0 PDF files!) + Export Markdown includes Web URLs
     const fWebOnly = new FormData();

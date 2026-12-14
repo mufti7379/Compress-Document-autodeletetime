@@ -650,32 +650,46 @@ async function extractTextFromPdf(buffer, { maxPages = 100 } = {}) {
 // PILLAR 3 & 4: PROMPT CACHING PREFIX, CONCISE CITATIONS & MAP-REDUCE
 // ============================================================================
 
-function buildStaticDocumentSystemPrefix(fullDocsText, language = 'id') {
+function buildStaticDocumentSystemPrefix(fullDocsText, language = 'id', allowExternal = true) {
   const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
   // Keeping this exact leading system string identical across turns triggers automatic
   // Prompt Caching on OpenAI / DeepSeek / Gemini / Anthropic!
+  const boundaryRule = allowExternal
+    ? `4. PRIORITASKAN fakta dari dokumen PDF di bawah (sitasi [Hal. X]). NAMUN jika informasi yang ditanyakan pengguna (misalnya jobdesk, tugas & fungsi, regulasi terbaru, gaji, definisi, atau konteks umum) TIDAK tertulis atau tidak lengkap di PDF, JANGAN berhenti di kalimat "Tidak ditemukan di dokumen"! Sebutkan singkat 1 kalimat batas cakupan PDF, lalu LANGSUNG berikan penjelasan yang lengkap, akurat, dan bermanfaat pada bagian terpisah "## Pengayaan Eksternal (Di Luar Dokumen)" menggunakan referensi [Web 1], [Web 2] yang diberikan dan/atau pengetahuan umum Anda.`
+    : `4. Dasarkan seluruh jawaban HANYA pada isi dokumen di bawah ini; jika tidak tercantum, nyatakan singkat tidak ditemukan di dokumen.`;
+
   return (
     `Kamu adalah asisten riset & analis dokumen PDF yang cepat, presisi, dan efisien. ` +
     `Aturan output wajib:\n` +
     `1. Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang atau memparafrasekan pertanyaan pengguna.\n` +
-    `2. Wajib sertakan sitasi halaman ringkas di setiap fakta/angka/klaim seperti [Hal. 4].\n` +
+    `2. Wajib sertakan sitasi halaman ringkas di setiap fakta/angka dari PDF seperti [Hal. 4], serta sitasi [Web 1], [Web 2] untuk fakta dari pencarian Web.\n` +
     `3. Gunakan Markdown terstruktur (heading ##, bullet, bold, dan tabel Markdown padat jika ada daftar/data/formasi).\n` +
-    `4. Dasarkan seluruh jawaban HANYA pada isi dokumen di bawah ini; jika tidak tercantum, nyatakan singkat tidak ditemukan di dokumen.\n\n` +
+    `${boundaryRule}\n\n` +
     `=== DOKUMEN SUMBER (STATIC CONTEXT) ===\n${fullDocsText}`
   );
 }
 
-function buildPrompt({ mode, language, detailLevel, customQuestion, docsBlock, usePromptCachePrefix, staticPrefix }) {
+function buildPrompt({
+  mode,
+  language,
+  detailLevel,
+  customQuestion,
+  docsBlock,
+  usePromptCachePrefix,
+  staticPrefix,
+  allowExternal = false,
+}) {
   const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
   const extraQ = String(customQuestion || '').trim();
   const isDetailed = detailLevel !== 'brief';
 
   const citationRule =
     `Jawab langsung ke inti temuan TANPA mengulang pertanyaan pengguna. ` +
-    `Sertakan sitasi halaman ringkas di setiap poin/angka penting seperti [Hal. X].`;
+    `Sertakan sitasi halaman ringkas [Hal. X] untuk fakta PDF` +
+    (allowExternal ? ` dan [Web 1], [Web 2] untuk fakta Web.` : `.`);
 
   const depthRule = isDetailed
-    ? `${citationRule} Berikan penjabaran LENGKAP, MENDALAM, dan RINCI (angka, syarat, ketentuan, jadwal, daftar/tabel Markdown padat) berdasarkan teks sumber.`
+    ? `${citationRule} Berikan penjabaran LENGKAP, MENDALAM, dan RINCI (angka, syarat, ketentuan, jadwal, daftar/tabel Markdown padat).`
     : `${citationRule} Tulis ringkasan padat dengan tetap mempertahankan seluruh angka, syarat, dan tanggal kunci.`;
 
   if (mode === 'invoice') {
@@ -703,15 +717,19 @@ function buildPrompt({ mode, language, detailLevel, customQuestion, docsBlock, u
       return {
         expectJson: false,
         system: staticPrefix,
-        user: `${questionText}\n\n(${isDetailed ? 'Jabarkan rinci dan mendalam beserta sitasi [Hal. X].' : 'Jawab padat beserta sitasi [Hal. X].'})`,
+        user: `${questionText}\n\n(${isDetailed ? 'Jabarkan rinci dan mendalam beserta sitasi [Hal. X]' + (allowExternal ? ' dan pengayaan eksternal jika ada bagian yang tidak dimuat di PDF.' : '.') : 'Jawab padat beserta sitasi [Hal. X].'})`,
       };
     }
+
+    const scopeRule = allowExternal
+      ? `Utamakan isi dokumen PDF (sitasi [Hal. X]). Jika detail yang ditanyakan (seperti jobdesk, tugas, fungsi, regulasi, definisi) tidak ada di PDF, jelaskan singkat batas isi PDF lalu LANGSUNG lengkapi dengan bagian "## Pengayaan Eksternal (Di Luar Dokumen)" dari hasil Web [Web 1], [Web 2] dan/atau pengetahuan umum Anda.`
+      : `Jawab HANYA berdasarkan potongan teks dokumen yang diberikan (jika tidak ada, nyatakan jujur).`;
 
     return {
       expectJson: false,
       system:
         `Kamu adalah asisten riset & analis dokumen PDF yang cepat, akurat, dan terstruktur. ` +
-        `Jawab HANYA berdasarkan potongan teks dokumen yang diberikan (jika tidak ada, nyatakan jujur). ` +
+        `${scopeRule} ` +
         `Tulis dalam ${langName} dengan Markdown rapi. ${depthRule}`,
       user:
         `=== POTONGAN RELEVAN DOKUMEN (TOP-K RAG) ===\n${docsBlock}\n\n` +
@@ -1272,9 +1290,13 @@ function createAiDocumentService(cfg = config, deps = {}) {
 
     const fullCleanText = cleanedPages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n');
     const fitsPromptCache = fullCleanText.length <= cacheMaxChars;
-    const staticCachePrefix = fitsPromptCache
-      ? buildStaticDocumentSystemPrefix(fullCleanText, language)
+    const staticCachePrefixStrict = fitsPromptCache
+      ? buildStaticDocumentSystemPrefix(fullCleanText, language, false)
       : null;
+    const staticCachePrefixHybrid = fitsPromptCache
+      ? buildStaticDocumentSystemPrefix(fullCleanText, language, true)
+      : null;
+    const activeStaticPrefix = enableWebSearch ? staticCachePrefixHybrid : staticCachePrefixStrict;
 
     // Optional external Web Search enrichment (runs alongside PDF RAG!)
     let webSources = [];
@@ -1290,12 +1312,15 @@ function createAiDocumentService(cfg = config, deps = {}) {
         const wsRes = await webSearchSvc.search(webQuery, { language });
         webSources = wsRes.results || [];
         webProvider = wsRes.provider || 'none';
-        if (webSources.length > 0) {
-          webEnrichSuffix =
-            `\n\n=== REFERENSI WEB EKSTERNAL (UNTUK PENGAYAAN & VERIFIKASI DI LUAR PDF) ===\n` +
-            `${formatWebResultsForPrompt(webSources)}\n\n` +
-            `Instruksi pengayaan: Gabungkan temuan utama dari PDF (sitasi [Hal. X]) dengan konteks/fakta tambahan dari Web di atas (sitasi [Web 1], [Web 2], dst.). Pisahkan dengan jelas mana isi dokumen PDF dan mana pengayaan eksternal dari Web.`;
-        }
+      }
+      if (webSources.length > 0) {
+        webEnrichSuffix =
+          `\n\n=== REFERENSI WEB EKSTERNAL (UNTUK PENGAYAAN & VERIFIKASI DI LUAR PDF) ===\n` +
+          `${formatWebResultsForPrompt(webSources)}\n\n` +
+          `Instruksi pengayaan: Gabungkan temuan dari PDF (sitasi [Hal. X]) dengan pengayaan dari Web di atas (sitasi [Web 1], [Web 2]) serta pengetahuan umum Anda jika informasi yang ditanyakan tidak tercantum di PDF.`;
+      } else {
+        webEnrichSuffix =
+          `\n\n(Mode Pengayaan Eksternal AKTIF: jika bagian yang ditanyakan tidak tercantum di PDF, jelaskan singkat batas isi PDF lalu langsung berikan penjelasan lengkap & akurat dari pengetahuan eksternal Anda di bagian "## Pengayaan Eksternal (Di Luar Dokumen)".)`;
       }
     }
 
@@ -1336,7 +1361,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       });
     } else if (fitsPromptCache) {
       // Pillar 3A: Static prefix at the top of system prompt for automatic Prompt Caching!
-      strategy = 'prompt-cache';
+      strategy = enableWebSearch ? 'prompt-cache+web' : 'prompt-cache';
       const prompt = buildPrompt({
         mode,
         language,
@@ -1344,13 +1369,14 @@ function createAiDocumentService(cfg = config, deps = {}) {
         customQuestion,
         docsBlock: fullCleanText,
         usePromptCachePrefix: true,
-        staticPrefix: staticCachePrefix,
+        staticPrefix: activeStaticPrefix,
+        allowExternal: enableWebSearch,
       });
       if (webEnrichSuffix) prompt.user += webEnrichSuffix;
       aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
     } else {
       // Pillar 2: Top-K BM25 RAG retrieval (sends only Top-K chunks instead of whole PDF!)
-      strategy = 'rag-top-k';
+      strategy = enableWebSearch ? 'rag-top-k+web' : 'rag-top-k';
       const ragRes = retrieveTopKChunks(chunks, customQuestion, { topK, maxChars: qaBudget });
       chunksUsed = ragRes.selectedChunks.length;
       const prompt = buildPrompt({
@@ -1360,6 +1386,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         customQuestion,
         docsBlock: ragRes.context,
         usePromptCachePrefix: false,
+        allowExternal: enableWebSearch,
       });
       if (webEnrichSuffix) prompt.user += webEnrichSuffix;
       aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
@@ -1375,7 +1402,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       chunksTotal: chunks.length,
       chunksUsed,
       webSourcesCount: webSources.length,
-      promptCacheEnabled: Boolean(staticCachePrefix),
+      promptCacheEnabled: Boolean(activeStaticPrefix),
     };
 
     if (mode === 'invoice') {
@@ -1401,7 +1428,8 @@ function createAiDocumentService(cfg = config, deps = {}) {
         csvBuffer,
         pages: cleanedPages,
         chunks,
-        staticCachePrefix,
+        staticCachePrefix: staticCachePrefixStrict,
+        staticCachePrefixHybrid,
         ragStats,
         totalSourcePages,
         totalAnalyzedPages,
@@ -1420,7 +1448,8 @@ function createAiDocumentService(cfg = config, deps = {}) {
       csvBuffer: null,
       pages: cleanedPages,
       chunks,
-      staticCachePrefix,
+      staticCachePrefix: staticCachePrefixStrict,
+      staticCachePrefixHybrid,
       webSources,
       webQuery,
       webProvider,
@@ -1436,6 +1465,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
     pages = [],
     chunks = [],
     staticCachePrefix = null,
+    staticCachePrefixHybrid = null,
     contextText = '',
     filename = '',
     isWebOnly = false,
@@ -1502,13 +1532,27 @@ function createAiDocumentService(cfg = config, deps = {}) {
 
     const webUserSuffix = webBlock
       ? `\n\n=== REFERENSI WEB EKSTERNAL (PENGAYAAN DI LUAR PDF) ===\n${webBlock}\n` +
-        `(Gunakan sitasi [Hal. X] untuk isi PDF dan [Web 1], [Web 2] untuk pengayaan eksternal dari Web; bedakan dengan jelas.)`
+        `(Gunakan sitasi [Hal. X] untuk isi PDF dan [Web 1], [Web 2] untuk pengayaan eksternal dari Web. Jika yang ditanyakan tidak tercantum di PDF, jelaskan singkat batas PDF lalu LANGSUNG jabarkan jawaban lengkapnya di bagian "## Pengayaan Eksternal (Di Luar Dokumen)".)`
+      : webSearch
+      ? `\n\n(Mode Pengayaan Eksternal AKTIF: jika pertanyaan pengguna seperti jobdesk/tugas/fungsi/regulasi tidak dimuat di PDF, sebutkan singkat batas isi PDF lalu LANGSUNG berikan penjelasan lengkap & akurat dari pengetahuan eksternal Anda di bagian "## Pengayaan Eksternal (Di Luar Dokumen)".)`
       : '';
 
-    // Pillar 3A: If the compact document uses Prompt Caching, keep the IDENTICAL static system prefix!
-    if (staticCachePrefix) {
+    // Pillar 3A: If the compact document uses Prompt Caching, keep the IDENTICAL static system prefix
+    // (selecting the Hybrid prefix when webSearch is ON so the system prompt NEVER blocks external answers!)
+    const chosenStaticPrefix = webSearch
+      ? staticCachePrefixHybrid ||
+        (pages.length > 0
+          ? buildStaticDocumentSystemPrefix(
+              pages.map((p) => `[Halaman ${p.pageNumber}]\n${p.text}`).join('\n\n'),
+              language,
+              true
+            )
+          : null)
+      : staticCachePrefix;
+
+    if (chosenStaticPrefix) {
       const aiRes = await callAi({
-        system: staticCachePrefix,
+        system: chosenStaticPrefix,
         user: q + webUserSuffix,
         history: recentHistory,
         expectJson: false,
@@ -1520,7 +1564,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         answer: aiRes.text,
         provider: aiRes.provider,
         model: aiRes.model,
-        strategy: webSources.length > 0 ? 'prompt-cache+web' : 'prompt-cache',
+        strategy: webSearch ? 'prompt-cache+web' : 'prompt-cache',
         webSources,
         webQuery,
         webProvider,
@@ -1551,10 +1595,10 @@ function createAiDocumentService(cfg = config, deps = {}) {
       `Kamu adalah asisten riset PDF yang cepat, akurat, dan efisien. ` +
       `Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang pertanyaan pengguna. ` +
       `Sertakan sitasi halaman ringkas [Hal. X] untuk fakta dari PDF` +
-      (webBlock ? ` dan [Web 1], [Web 2] untuk fakta pengayaan dari referensi Web eksternal (bedakan dengan jelas mana isi dokumen dan mana dari Web)` : '') +
+      (webSearch ? ` dan [Web 1], [Web 2] untuk fakta dari Web eksternal` : '') +
       `. Gunakan Markdown rapi (bullet/tabel padat jika relevan). ` +
-      (webBlock
-        ? `Dasarkan jawaban pada potongan dokumen PDF dan referensi Web di bawah.\n\n`
+      (webSearch
+        ? `Prioritaskan isi potongan PDF di bawah; NAMUN jika detail yang ditanyakan (mis. jobdesk, tugas, fungsi, regulasi, definisi) tidak ada di PDF, jelaskan singkat batas PDF lalu LANGSUNG berikan penjabaran lengkap & akurat pada bagian "## Pengayaan Eksternal (Di Luar Dokumen)" menggunakan hasil Web dan/atau pengetahuan umum Anda.\n\n`
         : `Dasarkan jawaban HANYA pada potongan dokumen Top-${topK} berikut; jika tidak ada, nyatakan singkat tidak ditemukan di dokumen.\n\n`) +
       `=== POTONGAN RELEVAN DOKUMEN (TOP-K RAG) ===\n${focusedContext}`;
 
@@ -1572,7 +1616,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       answer: aiRes.text,
       provider: aiRes.provider,
       model: aiRes.model,
-      strategy: webSources.length > 0 ? 'rag-top-k+web' : 'rag-top-k',
+      strategy: webSearch ? 'rag-top-k+web' : 'rag-top-k',
       chunksUsed,
       chunksTotal: activeChunks.length,
       webSources,

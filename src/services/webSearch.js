@@ -3,11 +3,14 @@ const config = require('../config');
 const QUERY_FILLER = new Set([
   'tolong', 'jabarkan', 'jelaskan', 'rinci', 'lengkap', 'buatkan', 'buat', 'sebutkan',
   'dokumen', 'pdf', 'isi', 'secara', 'tentang', 'saya', 'kita', 'apa', 'saja', 'bagaimana',
-  'coba', 'cari', 'carikan', 'please', 'explain', 'summarize', 'detail', 'details', 'document',
+  'coba', 'cari', 'carikan', 'ini', 'itu', 'yang', 'dan', 'atau', 'dari', 'untuk', 'pada',
+  'dengan', 'dalam', 'bisa', 'dapat', 'please', 'explain', 'summarize', 'detail', 'details',
+  'document', 'the', 'and', 'for', 'with', 'from', 'what', 'how',
 ]);
 
 function decodeHtmlEntities(str) {
   return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -65,17 +68,22 @@ function buildSearchQuery(question, docHint = '') {
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (cleanHint && base.length < 70) {
+  if (cleanHint && base.length < 75) {
     const hintWords = cleanHint
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !base.toLowerCase().includes(w.toLowerCase()))
-      .slice(0, 5);
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !QUERY_FILLER.has(w.toLowerCase()) &&
+          !base.toLowerCase().includes(w.toLowerCase())
+      )
+      .slice(0, 4);
     if (hintWords.length > 0) {
       base = base ? `${base} ${hintWords.join(' ')}` : hintWords.join(' ');
     }
   }
 
-  return base.slice(0, 160).trim();
+  return base.slice(0, 140).trim();
 }
 
 async function searchViaTavily(query, { apiKey, maxResults = 4, timeoutMs = 8000 }) {
@@ -140,6 +148,52 @@ async function searchViaSerper(query, { apiKey, language = 'id', maxResults = 4,
   }
 }
 
+/**
+ * Bing public RSS search feed — works reliably from VPS datacenter IPs with zero API key.
+ */
+async function searchViaBingRss(query, { language = 'id', maxResults = 4, timeoutMs = 8000 }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const setLang = language === 'en' ? 'en-US' : 'id-ID';
+    const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=${setLang}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`Bing RSS HTTP ${res.status}`);
+    const xml = await res.text();
+    const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
+    const results = [];
+
+    for (const item of items) {
+      if (results.length >= maxResults) break;
+      const titleMatch = item.match(/<title>([\s\S]*?)<\/title>/i);
+      const linkMatch = item.match(/<link>([\s\S]*?)<\/link>/i);
+      const descMatch = item.match(/<description>([\s\S]*?)<\/description>/i);
+      const title = titleMatch ? decodeHtmlEntities(titleMatch[1]) : '';
+      const link = linkMatch ? decodeHtmlEntities(linkMatch[1]) : '';
+      const snippet = descMatch ? decodeHtmlEntities(descMatch[1]).slice(0, 320) : '';
+
+      if (title && /^https?:\/\//i.test(link)) {
+        results.push({
+          title,
+          url: link,
+          snippet,
+          domain: extractDomain(link),
+        });
+      }
+    }
+    return results;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function searchViaDuckDuckGo(query, { maxResults = 4, timeoutMs = 8000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -189,32 +243,41 @@ async function searchViaDuckDuckGo(query, { maxResults = 4, timeoutMs = 8000 }) 
 }
 
 async function searchViaWikipedia(query, { language = 'id', maxResults = 3, timeoutMs = 6000 }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const host = language === 'en' ? 'en.wikipedia.org' : 'id.wikipedia.org';
-    const url =
-      `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}` +
-      `&srlimit=${maxResults}&utf8=1&format=json`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'KompressStudioPro/1.0 (PDF Research Assistant)' },
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`Wikipedia HTTP ${res.status}`);
-    const data = await res.json();
-    const list = data?.query?.search || [];
-    return list.slice(0, maxResults).map((r) => {
-      const pageUrl = `https://${host}/wiki/${encodeURIComponent(String(r.title || '').replace(/\s+/g, '_'))}`;
-      return {
-        title: String(r.title || '').trim(),
-        url: pageUrl,
-        snippet: decodeHtmlEntities(r.snippet).slice(0, 320),
-        domain: host,
-      };
-    });
-  } finally {
-    clearTimeout(timer);
+  const host = language === 'en' ? 'en.wikipedia.org' : 'id.wikipedia.org';
+  // Try full query first, then a shorter 4-word focused query if Wikipedia returns 0 hits
+  const shortQuery = String(query || '').split(/\s+/).slice(0, 4).join(' ');
+  const attempts = shortQuery && shortQuery !== query ? [query, shortQuery] : [query];
+
+  for (const q of attempts) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url =
+        `https://${host}/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}` +
+        `&srlimit=${maxResults}&utf8=1&format=json`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'KompressStudioPro/1.0 (PDF Research Assistant)' },
+        signal: controller.signal,
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const list = data?.query?.search || [];
+      if (list.length > 0) {
+        return list.slice(0, maxResults).map((r) => {
+          const pageUrl = `https://${host}/wiki/${encodeURIComponent(String(r.title || '').replace(/\s+/g, '_'))}`;
+          return {
+            title: String(r.title || '').trim(),
+            url: pageUrl,
+            snippet: decodeHtmlEntities(r.snippet).slice(0, 320),
+            domain: host,
+          };
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return [];
 }
 
 function formatWebResultsForPrompt(results) {
@@ -243,13 +306,15 @@ function createWebSearchService(cfg = config, deps = {}) {
       providersToTry.push('tavily');
     } else if (wsCfg.provider === 'serper' && wsCfg.serperApiKey) {
       providersToTry.push('serper');
+    } else if (wsCfg.provider === 'bing') {
+      providersToTry.push('bing', 'wikipedia');
     } else if (wsCfg.provider === 'duckduckgo') {
-      providersToTry.push('duckduckgo', 'wikipedia');
+      providersToTry.push('duckduckgo', 'bing', 'wikipedia');
     } else {
-      // auto order: Tavily -> Serper -> DuckDuckGo -> Wikipedia
+      // auto order: Tavily -> Serper -> Bing RSS (VPS-friendly!) -> DuckDuckGo -> Wikipedia
       if (wsCfg.tavilyApiKey) providersToTry.push('tavily');
       if (wsCfg.serperApiKey) providersToTry.push('serper');
-      providersToTry.push('duckduckgo', 'wikipedia');
+      providersToTry.push('bing', 'duckduckgo', 'wikipedia');
     }
 
     for (const p of providersToTry) {
@@ -264,6 +329,12 @@ function createWebSearchService(cfg = config, deps = {}) {
         } else if (p === 'serper') {
           raw = await searchViaSerper(cleanQ, {
             apiKey: wsCfg.serperApiKey,
+            language,
+            maxResults,
+            timeoutMs: timeoutMsDefault,
+          });
+        } else if (p === 'bing') {
+          raw = await searchViaBingRss(cleanQ, {
             language,
             maxResults,
             timeoutMs: timeoutMsDefault,
@@ -308,8 +379,8 @@ function createWebSearchService(cfg = config, deps = {}) {
             ? 'tavily'
             : wsCfg.serperApiKey
             ? 'serper'
-            : 'duckduckgo'
-          : wsCfg.provider || 'duckduckgo',
+            : 'bing+ddg+wiki'
+          : wsCfg.provider || 'bing+ddg+wiki',
     }),
     buildSearchQuery,
     formatWebResultsForPrompt,
