@@ -556,7 +556,39 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     });
     assert.strictEqual(edFreeRes.status, 403, 'Simpan dari Online PDF Editor harus khusus Kompress Pro');
     assert.strictEqual((await edFreeRes.json()).code, 'PRO_REQUIRED');
-    console.log('✓ [SaaS] Free user gated on Pro tools & Online PDF Editor Save (403 PRO_REQUIRED) OK');
+
+    // 3a2. Canva-style AI Background Remover vendor bundle + Free Standard OK vs Free HD blocked (403)
+    const bgBundleRes = await fetch(`${baseUrl}/vendor/bg-removal/index.mjs`);
+    assert.strictEqual(bgBundleRes.status, 200);
+    const bgBundleTxt = await bgBundleRes.text();
+    assert.ok(bgBundleTxt.includes('/vendor/ort/ort.bundle.min.mjs'), 'Bundle bg-removal harus sudah rewrite specifier onnxruntime-web');
+    const ortRes = await fetch(`${baseUrl}/vendor/ort/ort.bundle.min.mjs`);
+    assert.strictEqual(ortRes.status, 200);
+
+    const fBgStd = new FormData();
+    fBgStd.append('file', new Blob([imgBuf], { type: 'image/png' }), 'pasfoto.png');
+    fBgStd.append('quality', 'standard');
+    fBgStd.append('format', 'png');
+    const bgStdRes = await fetch(`${baseUrl}/api/bg/save`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fBgStd,
+    });
+    assert.strictEqual(bgStdRes.status, 200, 'Unduh Standar (<=900px) Hapus BG harus gratis');
+    const bgStdData = await bgStdRes.json();
+    assert.ok(bgStdData.file.width <= 900 && bgStdData.file.height <= 900);
+
+    const fBgHdFree = new FormData();
+    fBgHdFree.append('file', new Blob([imgBuf], { type: 'image/png' }), 'pasfoto.png');
+    fBgHdFree.append('quality', 'hd');
+    const bgHdFreeRes = await fetch(`${baseUrl}/api/bg/save`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fBgHdFree,
+    });
+    assert.strictEqual(bgHdFreeRes.status, 403, 'Unduh HD Asli Hapus BG harus khusus Kompress Pro');
+    assert.strictEqual((await bgHdFreeRes.json()).code, 'PRO_REQUIRED');
+    console.log('✓ [SaaS] Free user gated on Pro tools, Editor Save & Remove BG HD (403 PRO_REQUIRED) OK');
 
     // 3b. Freemium Hook AI Dokumen: Free user gets 1st Q&A trial + 2 follow-ups OK, 3rd follow-up -> 429, 2nd new doc -> 429!
     const fAiFree1 = new FormData();
@@ -783,7 +815,24 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     const dlEdited = await fetch(`${baseUrl}${edProData.files[0].downloadUrl}`, { redirect: 'manual' });
     assert.strictEqual(dlEdited.status, 302);
     assert.ok((dlEdited.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
-    console.log('✓ [Online PDF Editor] Pro Save (Text, Erase, Highlight, Shapes, Draw, QuickSign, Rotate/Delete) -> R2 OK');
+
+    // 5c. Pro User saves Full HD Remove BG cutout -> R2!
+    const fBgHdPro = new FormData();
+    fBgHdPro.append('file', new Blob([imgBuf], { type: 'image/png' }), 'pasfoto.png');
+    fBgHdPro.append('quality', 'hd');
+    fBgHdPro.append('format', 'png');
+    const bgHdProRes = await fetch(`${baseUrl}/api/bg/save`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fBgHdPro,
+    });
+    assert.strictEqual(bgHdProRes.status, 200, 'Pelanggan Pro harus bisa unduh Hapus BG HD Asli');
+    const bgHdProData = await bgHdProRes.json();
+    assert.strictEqual(bgHdProData.file.width, 1600, 'Mode HD harus mempertahankan resolusi asli penuh');
+    const dlBgHd = await fetch(`${baseUrl}${bgHdProData.file.downloadUrl}`, { redirect: 'manual' });
+    assert.strictEqual(dlBgHd.status, 302);
+    assert.ok((dlBgHd.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
+    console.log('✓ [Online PDF Editor & AI Remove BG] Pro Save (Google Fonts PDF + Full HD Cutout) -> R2 OK');
 
     // Pro User runs Async Batch Invoice -> Excel CSV extraction (202 Accepted + Polling, anti Cloudflare 524!)
     const fAiInv = new FormData();

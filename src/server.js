@@ -1,10 +1,12 @@
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const multer = require('multer');
 const archiver = require('archiver');
+const sharp = require('sharp');
 
 const config = require('./config');
 const defaultStorage = require('./services/storage');
@@ -71,9 +73,12 @@ function createApp(options = {}) {
           defaultSrc: ["'self'"],
           scriptSrc: [
             "'self'",
+            "'wasm-unsafe-eval'",
+            'blob:',
             'https://app.midtrans.com',
             'https://app.sandbox.midtrans.com',
             'https://static.cloudflareinsights.com',
+            'https://staticimgly.com',
           ],
           styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
@@ -84,6 +89,8 @@ function createApp(options = {}) {
           ],
           connectSrc: [
             "'self'",
+            'blob:',
+            'data:',
             'https://app.midtrans.com',
             'https://app.sandbox.midtrans.com',
             'https://api.midtrans.com',
@@ -91,6 +98,7 @@ function createApp(options = {}) {
             'https://cloudflareinsights.com',
             'https://fonts.googleapis.com',
             'https://fonts.gstatic.com',
+            'https://staticimgly.com',
           ],
           fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
           workerSrc: ["'self'", 'blob:'],
@@ -137,8 +145,53 @@ function createApp(options = {}) {
     })
   );
 
+  // Self-hosted @imgly/background-removal & onnxruntime-web (Canva-grade AI BG Remover in browser)
+  let bgRemovalBundleCache = null;
+  app.get('/vendor/bg-removal/index.mjs', (_req, res) => {
+    try {
+      if (!bgRemovalBundleCache) {
+        const srcPath = path.join(
+          __dirname,
+          '..',
+          'node_modules',
+          '@imgly',
+          'background-removal',
+          'dist',
+          'index.mjs'
+        );
+        bgRemovalBundleCache = fs
+          .readFileSync(srcPath, 'utf8')
+          .replace(/"onnxruntime-web\/webgpu"/g, '"/vendor/ort/ort.webgpu.bundle.min.mjs"')
+          .replace(/"onnxruntime-web"/g, '"/vendor/ort/ort.bundle.min.mjs"');
+      }
+      res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      return res.send(bgRemovalBundleCache);
+    } catch {
+      return res.status(404).send('// @imgly/background-removal not installed');
+    }
+  });
+
+  app.use(
+    '/vendor/ort',
+    express.static(path.join(__dirname, '..', 'node_modules', 'onnxruntime-web', 'dist'), {
+      maxAge: '7d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.mjs')) {
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        } else if (filePath.endsWith('.wasm')) {
+          res.setHeader('Content-Type', 'application/wasm');
+        }
+      },
+    })
+  );
+
   app.get('/favicon.ico', (_req, res) => {
     res.redirect(302, '/favicon.svg');
+  });
+
+  app.get('/remove-bg', (_req, res) => {
+    res.redirect(302, '/?tool=removebg');
   });
 
   // Dedicated Auth, Online PDF Editor & Admin Dashboard Pages
@@ -373,6 +426,108 @@ function createApp(options = {}) {
       }
     }
   );
+
+  // AI Background Remover Save & Export (Standard <=900px Free, Full HD Original -> Kompress Pro + R2)
+  app.post('/api/bg/save', upload.single('file'), async (req, res) => {
+    try {
+      if (!req.file || !req.file.buffer) {
+        return res.status(400).json({ error: 'Unggah gambar hasil hapus background terlebih dahulu.' });
+      }
+      const qualityMode = String(req.body.quality || 'standard').toLowerCase() === 'hd' ? 'hd' : 'standard';
+      const format = ['png', 'jpg', 'webp'].includes(String(req.body.format || 'png').toLowerCase())
+        ? String(req.body.format).toLowerCase()
+        : 'png';
+
+      const enforce = cfg.saas && cfg.saas.enforcePlans;
+      if (enforce && qualityMode === 'hd' && !req.isPro) {
+        return res.status(403).json({
+          code: 'PRO_REQUIRED',
+          upgradeRequired: true,
+          error:
+            'Unduh Resolusi Penuh (HD Asli) khusus pelanggan Kompress Pro. Gunakan Unduh Standar secara gratis atau Upgrade ke Pro!',
+        });
+      }
+
+      if (!authMiddleware.validateUploadLimits(req, res)) return;
+
+      let pipeline = sharp(req.file.buffer, { failOn: 'none' }).rotate();
+      if (qualityMode === 'standard') {
+        pipeline = pipeline.resize({
+          width: 900,
+          height: 900,
+          fit: 'inside',
+          withoutEnlargement: true,
+        });
+      }
+
+      let outBuf;
+      let ext = '.png';
+      let mimeType = 'image/png';
+      if (format === 'jpg') {
+        outBuf = await pipeline.flatten({ background: '#ffffff' }).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
+        ext = '.jpg';
+        mimeType = 'image/jpeg';
+      } else if (format === 'webp') {
+        outBuf = await pipeline.webp({ quality: 90 }).toBuffer();
+        ext = '.webp';
+        mimeType = 'image/webp';
+      } else {
+        outBuf = await pipeline.png({ compressionLevel: 8 }).toBuffer();
+      }
+
+      const metaOut = await sharp(outBuf).metadata();
+      const job = await storage.createJob();
+      const fileId = crypto.randomUUID().slice(0, 12);
+      const baseName = storage.sanitizeBaseName(req.body.originalName || req.file.originalname || 'hapus-bg');
+      const outputName = `${baseName}-nobg${qualityMode === 'hd' ? '-hd' : ''}${ext}`;
+      const storedFilename = `${fileId}${ext}`;
+
+      await storage.putOutputFile(job.jobId, storedFilename, outBuf, {
+        contentType: mimeType,
+        originalName: outputName,
+      });
+
+      const savedFile = {
+        id: fileId,
+        outputName,
+        storedFilename,
+        mimeType,
+        size: outBuf.length,
+        width: metaOut.width || null,
+        height: metaOut.height || null,
+        qualityMode,
+        detail: `${qualityMode === 'hd' ? 'HD Penuh' : 'Standar'} (${metaOut.width || '?'}×${metaOut.height || '?'} px)`,
+        downloadUrl: `/api/download/${job.jobId}/${fileId}`,
+      };
+
+      await storage.saveJobMeta(job.jobId, {
+        jobId: job.jobId,
+        createdAt: job.createdAt,
+        expiresAt: job.expiresAt,
+        files: [savedFile],
+      });
+
+      await db
+        .recordUsage({
+          userId: req.user ? req.user.id : null,
+          clientIp: req.clientIp || '',
+          tool: 'remove-bg',
+          fileCount: 1,
+          totalBytes: req.file.buffer.length,
+        })
+        .catch(() => {});
+
+      const { storedFilename: _hidden, ...pubFile } = savedFile;
+      return res.json({
+        jobId: job.jobId,
+        expiresAt: job.expiresAt,
+        storage: storage.getInfo(),
+        file: pubFile,
+      });
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Gagal menyimpan hasil hapus background.' });
+    }
+  });
 
   app.get('/api/download/:jobId/:fileId', async (req, res) => {
     try {

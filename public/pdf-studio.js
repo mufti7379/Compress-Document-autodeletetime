@@ -189,6 +189,7 @@
     tabs: document.querySelectorAll('.tool-tab'),
     compressWorkspace: document.getElementById('compressWorkspace'),
     pdfStudioWorkspace: document.getElementById('pdfStudioWorkspace'),
+    bgRemoverWorkspace: document.getElementById('bgRemoverWorkspace'),
     title: document.getElementById('studioTitle'),
     desc: document.getElementById('studioDesc'),
     proTag: document.getElementById('studioProTag'),
@@ -429,10 +430,19 @@
     if (tool === 'compress') {
       els.compressWorkspace.classList.remove('hidden');
       els.pdfStudioWorkspace.classList.add('hidden');
+      if (els.bgRemoverWorkspace) els.bgRemoverWorkspace.classList.add('hidden');
+      return;
+    }
+
+    if (tool === 'removebg') {
+      els.compressWorkspace.classList.add('hidden');
+      els.pdfStudioWorkspace.classList.add('hidden');
+      if (els.bgRemoverWorkspace) els.bgRemoverWorkspace.classList.remove('hidden');
       return;
     }
 
     els.compressWorkspace.classList.add('hidden');
+    if (els.bgRemoverWorkspace) els.bgRemoverWorkspace.classList.add('hidden');
     els.pdfStudioWorkspace.classList.remove('hidden');
     els.resultsSection.classList.add('hidden');
     els.ocrPreviewBox.classList.add('hidden');
@@ -1813,4 +1823,10 @@
   });
 
   window.addEventListener('kompress:health', updateEngineTag);
+
+  // Support direct link /?tool=removebg or /?tool=ai etc.
+  const initialTool = new URLSearchParams(window.location.search).get('tool');
+  if (initialTool && (initialTool === 'removebg' || TOOL_META[initialTool])) {
+    switchTool(initialTool);
+  }
 })();
