@@ -73,6 +73,7 @@ function createApp(options = {}) {
           defaultSrc: ["'self'"],
           scriptSrc: [
             "'self'",
+            "'unsafe-eval'",
             "'wasm-unsafe-eval'",
             'blob:',
             'https://app.midtrans.com',
