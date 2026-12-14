@@ -6,6 +6,14 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
+const googleFonts = require('./googleFonts');
+
+let fontkit = null;
+try {
+  fontkit = require('@pdf-lib/fontkit');
+} catch {
+  fontkit = null;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -958,6 +966,9 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
     : Array.from({ length: totalSourcePages }, (_, i) => ({ sourcePage: i + 1, extraRotate: 0 }));
 
   const out = await PDFDocument.create();
+  if (fontkit) {
+    out.registerFontkit(fontkit);
+  }
   const fonts = {
     helvetica: {
       regular: await out.embedFont(StandardFonts.Helvetica),
@@ -978,6 +989,51 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
       boldItalic: await out.embedFont(StandardFonts.CourierBoldOblique),
     },
   };
+  const embeddedCustomFonts = new Map();
+
+  async function resolvePdfFont(rawFamily, bold, italic) {
+    const clean = googleFonts.sanitizeFontFamily(rawFamily);
+    const lower = clean.toLowerCase();
+
+    if (clean && !googleFonts.isBuiltinFont(clean) && fontkit) {
+      const fKey = `${lower}|${bold ? 'b' : 'r'}|${italic ? 'i' : 'n'}`;
+      if (embeddedCustomFonts.has(fKey)) {
+        const cached = embeddedCustomFonts.get(fKey);
+        if (cached) return cached;
+      } else {
+        try {
+          const ttfBuf = await googleFonts.fetchGoogleFontTtf(clean, { bold, italic });
+          if (ttfBuf) {
+            const emb = await out.embedFont(ttfBuf, { subset: true });
+            embeddedCustomFonts.set(fKey, emb);
+            return emb;
+          }
+        } catch {
+          // Graceful fallback to closest standard PDF font
+        }
+        embeddedCustomFonts.set(fKey, null);
+      }
+    }
+
+    let famKey = 'helvetica';
+    if (
+      lower === 'times' ||
+      lower.includes('serif') ||
+      lower.includes('times') ||
+      lower.includes('garamond') ||
+      lower.includes('lora') ||
+      lower.includes('merriweather') ||
+      lower.includes('playfair') ||
+      lower.includes('baskerville') ||
+      lower.includes('crimson')
+    ) {
+      famKey = 'times';
+    } else if (lower === 'courier' || lower.includes('mono') || lower.includes('code') || lower.includes('courier')) {
+      famKey = 'courier';
+    }
+    const fam = fonts[famKey];
+    return bold && italic ? fam.boldItalic : bold ? fam.bold : italic ? fam.italic : fam.regular;
+  }
 
   const builtPages = [];
   for (const spec of rawPages) {
@@ -1100,18 +1156,7 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
     } else if (ann.type === 'text') {
       const cleanText = sanitizePdfText(ann.text).trimEnd();
       if (!cleanText) continue;
-      const famKey = ['times', 'courier', 'helvetica'].includes(String(ann.fontFamily || '').toLowerCase())
-        ? String(ann.fontFamily).toLowerCase()
-        : 'helvetica';
-      const fam = fonts[famKey];
-      const font =
-        ann.bold && ann.italic
-          ? fam.boldItalic
-          : ann.bold
-          ? fam.bold
-          : ann.italic
-          ? fam.italic
-          : fam.regular;
+      const font = await resolvePdfFont(ann.fontFamily, Boolean(ann.bold), Boolean(ann.italic));
       const fontSize = Math.max(
         6,
         Math.min(96, Number(ann.fontSizeRatio ? ann.fontSizeRatio * dispH : ann.fontSize || 14))

@@ -20,8 +20,78 @@ const FONT_CSS_MAP = {
   courier: '"Courier New", Courier, monospace',
 };
 
+const loadedGoogleFonts = new Set();
+
+function isBuiltinFontKey(family) {
+  return ['helvetica', 'times', 'courier'].includes(String(family || '').toLowerCase());
+}
+
 function getFontCss(family) {
-  return FONT_CSS_MAP[family] || FONT_CSS_MAP.helvetica;
+  if (!family) return FONT_CSS_MAP.helvetica;
+  const lower = String(family).toLowerCase();
+  if (FONT_CSS_MAP[lower]) return FONT_CSS_MAP[lower];
+  const safe = String(family).replace(/["\\]/g, '');
+  const fallback = /serif|garamond|lora|merriweather|playfair|baskerville|crimson|cinzel/i.test(safe)
+    ? 'Georgia, serif'
+    : /mono|code/i.test(safe)
+    ? 'monospace'
+    : /script|pacifico|caveat|vibes|satisfy/i.test(safe)
+    ? 'cursive'
+    : 'Helvetica, Arial, sans-serif';
+  return `"${safe}", ${fallback}`;
+}
+
+async function ensureGoogleFontLoaded(family) {
+  const clean = String(family || '').trim().replace(/[^a-zA-Z0-9\s-]/g, '').replace(/\s+/g, ' ');
+  if (!clean || isBuiltinFontKey(clean)) return true;
+  if (loadedGoogleFonts.has(clean)) return true;
+
+  const encoded = encodeURIComponent(clean).replace(/%20/g, '+');
+  const linkId = `gfont-${clean.toLowerCase().replace(/\s+/g, '-')}`;
+  if (!document.getElementById(linkId)) {
+    const link = document.createElement('link');
+    link.id = linkId;
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,700;1,400;1,700&display=swap`;
+    document.head.appendChild(link);
+  }
+  try {
+    await document.fonts.load(`400 16px "${clean}"`);
+    loadedGoogleFonts.add(clean);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function addCustomFontOption(family) {
+  const clean = String(family || '').trim().replace(/[^a-zA-Z0-9\s-]/g, '').replace(/\s+/g, ' ');
+  if (!clean || !els.fontFamilySelect) return clean;
+  const exists = Array.from(els.fontFamilySelect.options).some(
+    (opt) => opt.value.toLowerCase() === clean.toLowerCase()
+  );
+  if (!exists) {
+    const grp = document.getElementById('edCustomFontGroup') || els.fontFamilySelect;
+    const opt = document.createElement('option');
+    opt.value = clean;
+    opt.textContent = clean;
+    const customTrigger = grp.querySelector('option[value="__custom__"]');
+    if (customTrigger) grp.insertBefore(opt, customTrigger);
+    else grp.appendChild(opt);
+  }
+  return clean;
+}
+
+async function promptCustomGoogleFont() {
+  const raw = window.prompt(
+    'Ketik nama Google Font persis dari fonts.google.com\n(Contoh: Space Grotesk, Barlow, Comfortaa, Syne, Bricolage Grotesque):'
+  );
+  if (!raw || !raw.trim()) return null;
+  const clean = addCustomFontOption(raw.trim());
+  showToast(`Memuat Google Font "${clean}"...`);
+  await ensureGoogleFontLoaded(clean);
+  showToast(`Google Font "${clean}" siap digunakan!`, 'success');
+  return clean;
 }
 
 function detectPdfFontFamily(fontStyleName = '') {
@@ -783,11 +853,15 @@ function mountFloatingTextEditorDom(ann) {
   okBtn.textContent = '✓ Selesai';
 
   const fontSel = document.createElement('select');
-  fontSel.title = 'Pilih jenis font';
-  fontSel.innerHTML =
-    `<option value="helvetica">Helvetica</option>` +
-    `<option value="times">Times New Roman</option>` +
-    `<option value="courier">Courier New</option>`;
+  fontSel.title = 'Pilih jenis font (Google Fonts & Standar PDF)';
+  if (els.fontFamilySelect) {
+    fontSel.innerHTML = els.fontFamilySelect.innerHTML;
+  } else {
+    fontSel.innerHTML =
+      `<option value="helvetica">Helvetica</option>` +
+      `<option value="times">Times New Roman</option>` +
+      `<option value="courier">Courier New</option>`;
+  }
   fontSel.value = ann.fontFamily || 'helvetica';
 
   const smallerBtn = document.createElement('button');
@@ -849,10 +923,24 @@ function mountFloatingTextEditorDom(ann) {
 
   okBtn.addEventListener('click', () => finalize(true));
   delBtn.addEventListener('click', () => finalize(false));
-  fontSel.addEventListener('change', () => {
-    ann.fontFamily = fontSel.value;
-    state.fontFamily = fontSel.value;
-    if (els.fontFamilySelect) els.fontFamilySelect.value = fontSel.value;
+  fontSel.addEventListener('change', async () => {
+    let chosen = fontSel.value;
+    if (chosen === '__custom__') {
+      const custom = await promptCustomGoogleFont();
+      if (!custom) {
+        fontSel.value = ann.fontFamily || 'helvetica';
+        ta.focus();
+        return;
+      }
+      chosen = custom;
+      fontSel.innerHTML = els.fontFamilySelect.innerHTML;
+      fontSel.value = chosen;
+    } else {
+      await ensureGoogleFontLoaded(chosen);
+    }
+    ann.fontFamily = chosen;
+    state.fontFamily = chosen;
+    if (els.fontFamilySelect) els.fontFamilySelect.value = chosen;
     ta.style.fontFamily = getFontCss(ann.fontFamily);
     ta.focus();
   });
@@ -1545,8 +1633,20 @@ function applyStyleToSelected() {
 
 els.colorInput.addEventListener('input', () => { state.color = els.colorInput.value; applyStyleToSelected(); });
 if (els.fontFamilySelect) {
-  els.fontFamilySelect.addEventListener('change', () => {
-    state.fontFamily = els.fontFamilySelect.value;
+  els.fontFamilySelect.addEventListener('change', async () => {
+    let chosen = els.fontFamilySelect.value;
+    if (chosen === '__custom__') {
+      const custom = await promptCustomGoogleFont();
+      if (!custom) {
+        els.fontFamilySelect.value = state.fontFamily;
+        return;
+      }
+      chosen = custom;
+      els.fontFamilySelect.value = chosen;
+    } else {
+      await ensureGoogleFontLoaded(chosen);
+    }
+    state.fontFamily = chosen;
     applyStyleToSelected();
   });
 }

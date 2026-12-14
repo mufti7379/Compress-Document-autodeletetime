@@ -300,7 +300,8 @@ body {
 }
 
 .ed-font-select {
-  min-width: 118px;
+  min-width: 142px;
+  max-width: 170px;
 }
 
 .ed-mini-btn {

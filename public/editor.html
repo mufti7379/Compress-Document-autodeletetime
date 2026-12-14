@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261214-3" />
+  <link rel="stylesheet" href="/editor.css?v=20261214-4" />
 </head>
 <body>
   <div class="ed-app">
@@ -104,10 +104,64 @@
             <label class="ed-mini-ctl" title="Warna teks / garis / stabilo">
               <input id="edColorInput" type="color" value="#0f172a" />
             </label>
-            <select id="edFontFamilySelect" class="ed-mini-select ed-font-select" title="Jenis huruf (Font)">
-              <option value="helvetica" selected>Helvetica / Arial</option>
-              <option value="times">Times New Roman</option>
-              <option value="courier">Courier New</option>
+            <select id="edFontFamilySelect" class="ed-mini-select ed-font-select" title="Jenis huruf (Standar PDF &amp; Google Fonts)">
+              <optgroup label="Standar PDF (Instan)">
+                <option value="helvetica" selected>Helvetica / Arial</option>
+                <option value="times">Times New Roman</option>
+                <option value="courier">Courier New</option>
+              </optgroup>
+              <optgroup label="Google Fonts — Sans-Serif">
+                <option value="Roboto">Roboto</option>
+                <option value="Open Sans">Open Sans</option>
+                <option value="Inter">Inter</option>
+                <option value="Poppins">Poppins</option>
+                <option value="Montserrat">Montserrat</option>
+                <option value="Lato">Lato</option>
+                <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+                <option value="DM Sans">DM Sans</option>
+                <option value="Nunito">Nunito</option>
+                <option value="Raleway">Raleway</option>
+                <option value="Ubuntu">Ubuntu</option>
+                <option value="Work Sans">Work Sans</option>
+                <option value="Source Sans 3">Source Sans 3</option>
+                <option value="Noto Sans">Noto Sans</option>
+                <option value="Oswald">Oswald</option>
+                <option value="Quicksand">Quicksand</option>
+                <option value="Mulish">Mulish</option>
+                <option value="Rubik">Rubik</option>
+                <option value="Outfit">Outfit</option>
+                <option value="Manrope">Manrope</option>
+                <option value="Lexend">Lexend</option>
+              </optgroup>
+              <optgroup label="Google Fonts — Serif (Resmi)">
+                <option value="Merriweather">Merriweather</option>
+                <option value="Playfair Display">Playfair Display</option>
+                <option value="Lora">Lora</option>
+                <option value="PT Serif">PT Serif</option>
+                <option value="Libre Baskerville">Libre Baskerville</option>
+                <option value="EB Garamond">EB Garamond</option>
+                <option value="Crimson Pro">Crimson Pro</option>
+                <option value="Noto Serif">Noto Serif</option>
+                <option value="Cinzel">Cinzel</option>
+              </optgroup>
+              <optgroup label="Google Fonts — Monospace">
+                <option value="Roboto Mono">Roboto Mono</option>
+                <option value="JetBrains Mono">JetBrains Mono</option>
+                <option value="Fira Code">Fira Code</option>
+                <option value="Source Code Pro">Source Code Pro</option>
+                <option value="IBM Plex Mono">IBM Plex Mono</option>
+              </optgroup>
+              <optgroup label="Google Fonts — Tulisan Tangan / Display">
+                <option value="Dancing Script">Dancing Script</option>
+                <option value="Pacifico">Pacifico</option>
+                <option value="Caveat">Caveat</option>
+                <option value="Great Vibes">Great Vibes</option>
+                <option value="Satisfy">Satisfy</option>
+                <option value="Bebas Neue">Bebas Neue</option>
+              </optgroup>
+              <optgroup id="edCustomFontGroup" label="Google Fonts Lainnya">
+                <option value="__custom__">+ Cari / Ketik Nama Google Font Lain...</option>
+              </optgroup>
             </select>
             <select id="edFontSizeSelect" class="ed-mini-select" title="Ukuran huruf / ketebalan">
               <option value="10">10 pt</option>
@@ -297,6 +351,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261214-3"></script>
+  <script type="module" src="/editor.js?v=20261214-4"></script>
 </body>
 </html>
