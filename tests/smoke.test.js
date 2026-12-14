@@ -538,7 +538,25 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     const blockedJson = await blockedRes.json();
     assert.strictEqual(blockedJson.code, 'PRO_REQUIRED');
     assert.strictEqual(blockedJson.upgradeRequired, true);
-    console.log('✓ [SaaS] Free user gated on Pro tool (403 PRO_REQUIRED) OK');
+
+    // 3a. Online PDF Editor page & PDF.js self-hosted bundle served OK; saving edited PDF blocked for Free (403 PRO_REQUIRED)
+    const edPageRes = await fetch(`${baseUrl}/editor`);
+    assert.strictEqual(edPageRes.status, 200);
+    assert.ok((await edPageRes.text()).includes('Kompress Pro'));
+    const pdfjsRes = await fetch(`${baseUrl}/vendor/pdfjs/pdf.min.mjs`);
+    assert.strictEqual(pdfjsRes.status, 200);
+
+    const fEdFree = new FormData();
+    fEdFree.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'doc.pdf');
+    fEdFree.append('payload', JSON.stringify({ annotations: [{ pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Halo' }] }));
+    const edFreeRes = await fetch(`${baseUrl}/api/pdf/editor-save`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fEdFree,
+    });
+    assert.strictEqual(edFreeRes.status, 403, 'Simpan dari Online PDF Editor harus khusus Kompress Pro');
+    assert.strictEqual((await edFreeRes.json()).code, 'PRO_REQUIRED');
+    console.log('✓ [SaaS] Free user gated on Pro tools & Online PDF Editor Save (403 PRO_REQUIRED) OK');
 
     // 3b. Freemium Hook AI Dokumen: Free user gets 1st Q&A trial + 2 follow-ups OK, 3rd follow-up -> 429, 2nd new doc -> 429!
     const fAiFree1 = new FormData();
@@ -730,6 +748,42 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     const dlSigned = await fetch(`${baseUrl}${signData.files[0].downloadUrl}`, { redirect: 'manual' });
     assert.strictEqual(dlSigned.status, 302);
     assert.ok((dlSigned.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
+
+    // 5b. Pro User saves multi-annotation edited PDF from Online PDF Editor -> R2!
+    const fEdPro = new FormData();
+    fEdPro.append('file', new Blob([pdfBuf], { type: 'application/pdf' }), 'pengumuman.pdf');
+    fEdPro.append(
+      'payload',
+      JSON.stringify({
+        pages: [
+          { sourcePage: 1, extraRotate: 0 },
+          { sourcePage: 2, extraRotate: 90 },
+        ],
+        annotations: [
+          { pageIndex: 0, type: 'whiteout', x: 0.1, y: 0.1, w: 0.3, h: 0.05, color: '#ffffff' },
+          { pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Teks Pengganti Pro', fontSizeRatio: 0.02, color: '#0f172a', bold: true, bgColor: '#ffffff' },
+          { pageIndex: 0, type: 'highlight', x: 0.1, y: 0.2, w: 0.4, h: 0.03, color: '#fde047', opacity: 0.36 },
+          { pageIndex: 0, type: 'rect', x: 0.1, y: 0.3, w: 0.25, h: 0.1, color: '#4f46e5', lineWidth: 2 },
+          { pageIndex: 0, type: 'line', x1: 0.1, y1: 0.45, x2: 0.6, y2: 0.45, color: '#dc2626', lineWidth: 2 },
+          { pageIndex: 0, type: 'draw', points: [{ x: 0.1, y: 0.5 }, { x: 0.2, y: 0.55 }, { x: 0.3, y: 0.52 }], color: '#0f172a', lineWidth: 2 },
+          { pageIndex: 0, type: 'signature', x: 0.6, y: 0.75, w: 0.24, h: 0.09, dataUrl: `data:image/png;base64,${sigPng.toString('base64')}` },
+          { pageIndex: 1, type: 'text', x: 0.2, y: 0.2, text: 'Catatan Halaman Rotasi', fontSizeRatio: 0.02, color: '#1d4ed8' },
+        ],
+      })
+    );
+    const edProRes = await fetch(`${baseUrl}/api/pdf/editor-save`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fEdPro,
+    });
+    assert.strictEqual(edProRes.status, 200, 'Pelanggan Pro harus bisa menyimpan hasil edit PDF');
+    const edProData = await edProRes.json();
+    assert.strictEqual(edProData.files[0].pageCount, 2, 'Halaman ke-3 dihapus jadi tersisa 2 halaman');
+    assert.ok(edProData.files[0].detail.includes('8 elemen'));
+    const dlEdited = await fetch(`${baseUrl}${edProData.files[0].downloadUrl}`, { redirect: 'manual' });
+    assert.strictEqual(dlEdited.status, 302);
+    assert.ok((dlEdited.headers.get('location') || '').includes('r2.cloudflarestorage.com'));
+    console.log('✓ [Online PDF Editor] Pro Save (Text, Erase, Highlight, Shapes, Draw, QuickSign, Rotate/Delete) -> R2 OK');
 
     // Pro User runs Async Batch Invoice -> Excel CSV extraction (202 Accepted + Polling, anti Cloudflare 524!)
     const fAiInv = new FormData();

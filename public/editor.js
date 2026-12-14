@@ -1,0 +1,1343 @@
+import * as pdfjsLib from '/vendor/pdfjs/pdf.min.mjs';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+
+const TOOL_HINTS = {
+  hand: 'Mode Hand: Seret layar untuk menggeser halaman PDF.',
+  select: 'Mode Select: Klik elemen untuk memindah, ubah ukuran sudut kanan bawah, atau tekan Delete.',
+  text: 'Mode Type Text: Klik di mana saja pada halaman untuk mengetik teks baru (aktifkan BG untuk menimpa teks lama).',
+  whiteout: 'Mode Erase / Whiteout: Seret kotak untuk menutupi tulisan/bagian lama pada PDF.',
+  highlight: 'Mode Highlight: Seret area pada teks untuk menyorot (stabilo).',
+  draw: 'Mode Draw: Tahan & geser mouse untuk menggambar coretan bebas.',
+  rect: 'Mode Kotak: Seret pada halaman untuk membuat bingkai kotak.',
+  line: 'Mode Garis: Seret dari titik awal ke titik akhir untuk menggambar garis lurus.',
+};
+
+const state = {
+  pdfDoc: null,
+  originalFile: null,
+  filename: '',
+  pages: [], // [{ id, sourcePage, extraRotate }]
+  currentPageIdx: 0,
+  zoom: 1.1,
+  pageWidthPx: 0,
+  pageHeightPx: 0,
+
+  activeTool: 'select',
+  color: '#0f172a',
+  fontSize: 14,
+  bold: false,
+  italic: false,
+  textBgWhite: false,
+
+  annotations: [], // [{ id, pageId, type, ... }]
+  selectedId: null,
+  dirty: false,
+
+  history: [],
+  historyPos: -1,
+
+  // Find across pages
+  pageTextCache: new Map(),
+  findMatches: [], // [{ pageIdx, count }]
+  findCursor: 0,
+
+  // Auth / Pro session
+  authenticated: false,
+  isPro: false,
+  user: null,
+  plans: [],
+  midtransInfo: { configured: false, clientKey: '', snapBaseUrl: '' },
+};
+
+const els = {
+  docTitle: document.getElementById('edDocTitle'),
+  unsavedDot: document.getElementById('edUnsavedDot'),
+  pdfFileInput: document.getElementById('edPdfFileInput'),
+  imageFileInput: document.getElementById('edImageFileInput'),
+  openBtn: document.getElementById('edOpenBtn'),
+  emptyOpenBtn: document.getElementById('edEmptyOpenBtn'),
+  planBadge: document.getElementById('edPlanBadge'),
+  upgradeTopBtn: document.getElementById('edUpgradeTopBtn'),
+  saveBtn: document.getElementById('edSaveBtn'),
+  freeBanner: document.getElementById('edFreeBanner'),
+  bannerUpgradeBtn: document.getElementById('edBannerUpgradeBtn'),
+
+  toolBtns: document.querySelectorAll('[data-ed-tool]'),
+  quickSignBtn: document.getElementById('edQuickSignBtn'),
+  insertImgBtn: document.getElementById('edInsertImgBtn'),
+  colorInput: document.getElementById('edColorInput'),
+  fontSizeSelect: document.getElementById('edFontSizeSelect'),
+  boldBtn: document.getElementById('edBoldBtn'),
+  italicBtn: document.getElementById('edItalicBtn'),
+  textBgBtn: document.getElementById('edTextBgBtn'),
+  undoBtn: document.getElementById('edUndoBtn'),
+  redoBtn: document.getElementById('edRedoBtn'),
+  deleteObjBtn: document.getElementById('edDeleteObjBtn'),
+  rotatePageBtn: document.getElementById('edRotatePageBtn'),
+  deletePageBtn: document.getElementById('edDeletePageBtn'),
+  findToggleBtn: document.getElementById('edFindToggleBtn'),
+
+  thumbCount: document.getElementById('edThumbCount'),
+  thumbList: document.getElementById('edThumbList'),
+  viewport: document.getElementById('edViewport'),
+  emptyState: document.getElementById('edEmptyState'),
+  stageWrap: document.getElementById('edStageWrap'),
+  pageContainer: document.getElementById('edPageContainer'),
+  pdfCanvas: document.getElementById('edPdfCanvas'),
+  vectorLayer: document.getElementById('edVectorLayer'),
+  overlayLayer: document.getElementById('edOverlayLayer'),
+
+  findBar: document.getElementById('edFindBar'),
+  findInput: document.getElementById('edFindInput'),
+  findResult: document.getElementById('edFindResult'),
+  findPrev: document.getElementById('edFindPrev'),
+  findNext: document.getElementById('edFindNext'),
+  findClose: document.getElementById('edFindClose'),
+  toast: document.getElementById('edToast'),
+
+  toolHint: document.getElementById('edToolHint'),
+  editCount: document.getElementById('edEditCount'),
+  firstPage: document.getElementById('edFirstPage'),
+  prevPage: document.getElementById('edPrevPage'),
+  pageInput: document.getElementById('edPageInput'),
+  pageTotal: document.getElementById('edPageTotal'),
+  nextPage: document.getElementById('edNextPage'),
+  lastPage: document.getElementById('edLastPage'),
+  zoomOut: document.getElementById('edZoomOut'),
+  zoomSlider: document.getElementById('edZoomSlider'),
+  zoomIn: document.getElementById('edZoomIn'),
+  zoomLabel: document.getElementById('edZoomLabel'),
+  zoomFit: document.getElementById('edZoomFit'),
+
+  // QuickSign modal
+  signModal: document.getElementById('edSignModal'),
+  qsTabs: document.querySelectorAll('[data-qs-tab]'),
+  qsDrawPane: document.getElementById('qsDrawPane'),
+  qsTypePane: document.getElementById('qsTypePane'),
+  qsUploadPane: document.getElementById('qsUploadPane'),
+  qsCanvas: document.getElementById('qsCanvas'),
+  qsDots: document.querySelectorAll('[data-qs-ink]'),
+  qsClearBtn: document.getElementById('qsClearBtn'),
+  qsTypeInput: document.getElementById('qsTypeInput'),
+  qsUploadInput: document.getElementById('qsUploadInput'),
+  qsPlaceBtn: document.getElementById('qsPlaceBtn'),
+
+  // Upgrade Pro modal
+  upgradeModal: document.getElementById('edUpgradeModal'),
+  upgradeAlert: document.getElementById('edUpgradeAlert'),
+  pricingGrid: document.getElementById('edPricingGrid'),
+};
+
+let toastTimer = null;
+function showToast(msg, type = '') {
+  els.toast.textContent = msg;
+  els.toast.className = `ed-toast ${type}`;
+  els.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 3400);
+}
+
+function genId() {
+  return `a_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, Number(v) || 0));
+}
+
+function cloneSnapshot() {
+  return JSON.stringify({
+    pages: state.pages,
+    annotations: state.annotations,
+    currentPageIdx: state.currentPageIdx,
+  });
+}
+
+function pushHistory() {
+  const snap = cloneSnapshot();
+  if (state.historyPos < state.history.length - 1) {
+    state.history = state.history.slice(0, state.historyPos + 1);
+  }
+  state.history.push(snap);
+  if (state.history.length > 60) state.history.shift();
+  state.historyPos = state.history.length - 1;
+  state.dirty = true;
+  syncUiState();
+}
+
+async function restoreHistory(pos) {
+  if (pos < 0 || pos >= state.history.length) return;
+  state.historyPos = pos;
+  const parsed = JSON.parse(state.history[pos]);
+  state.pages = parsed.pages;
+  state.annotations = parsed.annotations;
+  state.currentPageIdx = Math.max(0, Math.min(state.pages.length - 1, parsed.currentPageIdx || 0));
+  state.selectedId = null;
+  await renderThumbnails();
+  await renderActivePage();
+  syncUiState();
+}
+
+// ==================== SESSION & PRO STATUS ====================
+async function refreshSession() {
+  try {
+    const [meRes, plansRes] = await Promise.all([
+      fetch('/api/auth/me', { cache: 'no-store' }),
+      fetch('/api/billing/plans', { cache: 'no-store' }),
+    ]);
+    if (meRes.ok) {
+      const me = await meRes.json();
+      state.authenticated = Boolean(me.authenticated);
+      state.isPro = Boolean(me.isPro);
+      state.user = me.user || null;
+    }
+    if (plansRes.ok) {
+      const pData = await plansRes.json();
+      state.plans = Array.isArray(pData.plans) ? pData.plans : [];
+      state.midtransInfo = pData.midtrans || state.midtransInfo;
+    }
+  } catch {
+    // Ignore transient errors
+  }
+
+  if (state.isPro) {
+    els.planBadge.textContent = `★ ${state.user?.name ? `${state.user.name} · ` : ''}PRO`;
+    els.planBadge.classList.add('is-pro');
+    els.upgradeTopBtn.classList.add('hidden');
+    els.freeBanner.classList.add('hidden');
+  } else if (state.authenticated) {
+    els.planBadge.textContent = `${state.user?.name || 'User'} · Gratis`;
+    els.planBadge.classList.remove('is-pro');
+    els.upgradeTopBtn.classList.remove('hidden');
+    els.freeBanner.classList.remove('hidden');
+  } else {
+    els.planBadge.textContent = 'Tamu · Gratis';
+    els.planBadge.classList.remove('is-pro');
+    els.upgradeTopBtn.classList.remove('hidden');
+    els.freeBanner.classList.remove('hidden');
+  }
+}
+
+function syncUiState() {
+  const hasDoc = Boolean(state.pdfDoc && state.pages.length > 0);
+  els.saveBtn.disabled = !hasDoc;
+  els.rotatePageBtn.disabled = !hasDoc;
+  els.deletePageBtn.disabled = !hasDoc || state.pages.length <= 1;
+  els.findToggleBtn.disabled = !hasDoc;
+  els.firstPage.disabled = !hasDoc || state.currentPageIdx <= 0;
+  els.prevPage.disabled = !hasDoc || state.currentPageIdx <= 0;
+  els.nextPage.disabled = !hasDoc || state.currentPageIdx >= state.pages.length - 1;
+  els.lastPage.disabled = !hasDoc || state.currentPageIdx >= state.pages.length - 1;
+  els.pageInput.disabled = !hasDoc;
+  els.zoomOut.disabled = !hasDoc;
+  els.zoomIn.disabled = !hasDoc;
+  els.zoomSlider.disabled = !hasDoc;
+  els.zoomFit.disabled = !hasDoc;
+
+  els.undoBtn.disabled = state.historyPos <= 0;
+  els.redoBtn.disabled = state.historyPos < 0 || state.historyPos >= state.history.length - 1;
+  els.deleteObjBtn.disabled = !state.selectedId;
+  els.unsavedDot.classList.toggle('hidden', !state.dirty || !hasDoc);
+
+  if (hasDoc) {
+    els.pageInput.value = String(state.currentPageIdx + 1);
+    els.pageInput.max = String(state.pages.length);
+    els.pageTotal.textContent = `OF ${state.pages.length}`;
+    const pageId = state.pages[state.currentPageIdx]?.id;
+    const countHere = state.annotations.filter((a) => a.pageId === pageId).length;
+    els.editCount.textContent = `${state.annotations.length} total (${countHere} di hal. ini)`;
+  } else {
+    els.pageTotal.textContent = 'OF 0';
+    els.editCount.textContent = '0 editan';
+  }
+  els.zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
+  els.zoomSlider.value = String(Math.round(state.zoom * 100));
+}
+
+function setActiveTool(tool) {
+  state.activeTool = tool;
+  els.toolBtns.forEach((b) => b.classList.toggle('active', b.dataset.edTool === tool));
+  els.toolHint.textContent = TOOL_HINTS[tool] || '';
+  els.viewport.classList.toggle('tool-hand', tool === 'hand');
+  els.overlayLayer.className = `ed-overlay-layer mode-${tool}`;
+
+  // Sensible default colors when switching to highlight or whiteout
+  if (tool === 'highlight' && els.colorInput.value === '#0f172a') {
+    state.color = '#fde047';
+    els.colorInput.value = '#fde047';
+  } else if (tool === 'text' && els.colorInput.value === '#fde047') {
+    state.color = '#0f172a';
+    els.colorInput.value = '#0f172a';
+  }
+
+  if (tool !== 'select') {
+    state.selectedId = null;
+    renderAnnotations();
+    syncUiState();
+  }
+}
+
+// ==================== LOAD & RENDER PDF ====================
+async function openPdfFile(file) {
+  if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
+    showToast('Pilih file berformat PDF (.pdf).', 'error');
+    return;
+  }
+
+  showToast('Membuka dokumen PDF...');
+  try {
+    const arrBuf = await file.arrayBuffer();
+    const loadingTask = pdfjsLib.getDocument({ data: arrBuf });
+    const doc = await loadingTask.promise;
+
+    state.pdfDoc = doc;
+    state.originalFile = file;
+    state.filename = file.name;
+    state.pages = Array.from({ length: doc.numPages }, (_, i) => ({
+      id: `p_${i + 1}`,
+      sourcePage: i + 1,
+      extraRotate: 0,
+    }));
+    state.currentPageIdx = 0;
+    state.annotations = [];
+    state.selectedId = null;
+    state.dirty = false;
+    state.pageTextCache.clear();
+    state.findMatches = [];
+    state.history = [cloneSnapshot()];
+    state.historyPos = 0;
+
+    els.docTitle.textContent = file.name;
+    els.emptyState.classList.add('hidden');
+    els.stageWrap.classList.remove('hidden');
+
+    await fitToWidth();
+    await renderThumbnails();
+    showToast(`Berhasil membuka ${file.name} (${doc.numPages} halaman).`, 'success');
+  } catch (err) {
+    console.error(err);
+    showToast(`Gagal membaca PDF: ${err.message || 'Dokumen rusak atau terkunci password.'}`, 'error');
+  }
+}
+
+let renderTaskActive = null;
+async function renderActivePage() {
+  if (!state.pdfDoc || state.pages.length === 0) return;
+  const pageSpec = state.pages[state.currentPageIdx];
+  if (!pageSpec) return;
+
+  const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
+  const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
+  const viewport = pdfPage.getViewport({ scale: state.zoom, rotation: totalRot });
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  state.pageWidthPx = Math.round(viewport.width);
+  state.pageHeightPx = Math.round(viewport.height);
+
+  els.pageContainer.style.width = `${state.pageWidthPx}px`;
+  els.pageContainer.style.height = `${state.pageHeightPx}px`;
+
+  els.pdfCanvas.width = Math.round(viewport.width * dpr);
+  els.pdfCanvas.height = Math.round(viewport.height * dpr);
+  els.pdfCanvas.style.width = `${state.pageWidthPx}px`;
+  els.pdfCanvas.style.height = `${state.pageHeightPx}px`;
+
+  const ctx = els.pdfCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (renderTaskActive) {
+    try { renderTaskActive.cancel(); } catch { /* ignore */ }
+  }
+  renderTaskActive = pdfPage.render({ canvasContext: ctx, viewport });
+  try {
+    await renderTaskActive.promise;
+  } catch (err) {
+    if (err && err.name !== 'RenderingCancelledException') throw err;
+  }
+
+  renderAnnotations();
+  highlightActiveThumb();
+  syncUiState();
+}
+
+async function fitToWidth() {
+  if (!state.pdfDoc || state.pages.length === 0) return;
+  const pageSpec = state.pages[state.currentPageIdx];
+  const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
+  const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
+  const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
+  const availW = Math.max(360, els.viewport.clientWidth - 72);
+  const ideal = Math.max(0.6, Math.min(1.6, availW / baseVp.width));
+  state.zoom = Math.round(ideal * 10) / 10;
+  await renderActivePage();
+}
+
+async function renderThumbnails() {
+  els.thumbList.innerHTML = '';
+  els.thumbCount.textContent = String(state.pages.length);
+  if (!state.pdfDoc || state.pages.length === 0) {
+    els.thumbList.innerHTML = '<div class="ed-thumb-empty">Buka PDF untuk melihat daftar halaman</div>';
+    return;
+  }
+
+  const maxThumbRender = Math.min(state.pages.length, 40);
+  for (let i = 0; i < state.pages.length; i += 1) {
+    const spec = state.pages[i];
+    const card = document.createElement('div');
+    card.className = `ed-thumb-item ${i === state.currentPageIdx ? 'active' : ''}`;
+    card.dataset.idx = String(i);
+
+    const canvas = document.createElement('canvas');
+    const meta = document.createElement('div');
+    meta.className = 'ed-thumb-meta';
+    const annCnt = state.annotations.filter((a) => a.pageId === spec.id).length;
+    meta.innerHTML = `<span>Hal. ${i + 1}</span><span>${annCnt > 0 ? `✎ ${annCnt}` : ''}</span>`;
+
+    card.append(canvas, meta);
+    card.addEventListener('click', () => {
+      state.currentPageIdx = i;
+      state.selectedId = null;
+      renderActivePage();
+    });
+    els.thumbList.appendChild(card);
+
+    if (i < maxThumbRender) {
+      state.pdfDoc.getPage(spec.sourcePage).then((pdfPage) => {
+        const totalRot = ((pdfPage.rotate || 0) + (spec.extraRotate || 0)) % 360;
+        const vp = pdfPage.getViewport({ scale: 0.24, rotation: totalRot });
+        canvas.width = Math.max(1, Math.round(vp.width));
+        canvas.height = Math.max(1, Math.round(vp.height));
+        const ctx = canvas.getContext('2d');
+        pdfPage.render({ canvasContext: ctx, viewport: vp });
+      }).catch(() => {});
+    }
+  }
+}
+
+function highlightActiveThumb() {
+  els.thumbList.querySelectorAll('.ed-thumb-item').forEach((el) => {
+    el.classList.toggle('active', Number(el.dataset.idx) === state.currentPageIdx);
+  });
+}
+
+// ==================== ANNOTATION OVERLAY RENDERER ====================
+function renderAnnotations() {
+  els.overlayLayer.innerHTML = '';
+  els.vectorLayer.innerHTML = '';
+  if (!state.pages[state.currentPageIdx]) return;
+  const pageId = state.pages[state.currentPageIdx].id;
+  const list = state.annotations.filter((a) => a.pageId === pageId);
+
+  for (const ann of list) {
+    if (ann.type === 'draw' && Array.isArray(ann.points) && ann.points.length >= 2) {
+      const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+      poly.setAttribute(
+        'points',
+        ann.points.map((p) => `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`).join(' ')
+      );
+      poly.setAttribute('fill', 'none');
+      poly.setAttribute('stroke', ann.color || '#1e293b');
+      poly.setAttribute('stroke-width', String(Math.max(1.5, (ann.lineWidth || 2.2) * 1.4)));
+      poly.setAttribute('stroke-linecap', 'round');
+      poly.setAttribute('stroke-linejoin', 'round');
+      els.vectorLayer.appendChild(poly);
+
+      // Transparent selectable bounding box for freehand stroke
+      const xs = ann.points.map((p) => p.x);
+      const ys = ann.points.map((p) => p.y);
+      const bx = Math.min(...xs);
+      const by = Math.min(...ys);
+      const bw = Math.max(0.02, Math.max(...xs) - bx);
+      const bh = Math.max(0.02, Math.max(...ys) - by);
+      const hit = document.createElement('div');
+      hit.className = `ed-ann ${state.selectedId === ann.id ? 'selected' : ''}`;
+      hit.style.left = `${bx * 100}%`;
+      hit.style.top = `${by * 100}%`;
+      hit.style.width = `${bw * 100}%`;
+      hit.style.height = `${bh * 100}%`;
+      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit, false));
+      els.overlayLayer.appendChild(hit);
+      continue;
+    }
+
+    if (ann.type === 'line') {
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('x1', String(ann.x1 * 1000));
+      line.setAttribute('y1', String(ann.y1 * 1000));
+      line.setAttribute('x2', String(ann.x2 * 1000));
+      line.setAttribute('y2', String(ann.y2 * 1000));
+      line.setAttribute('stroke', ann.color || '#dc2626');
+      line.setAttribute('stroke-width', String(Math.max(1.5, (ann.lineWidth || 2.5) * 1.4)));
+      line.setAttribute('stroke-linecap', 'round');
+      els.vectorLayer.appendChild(line);
+
+      const bx = Math.min(ann.x1, ann.x2);
+      const by = Math.min(ann.y1, ann.y2);
+      const bw = Math.max(0.02, Math.abs(ann.x2 - ann.x1));
+      const bh = Math.max(0.02, Math.abs(ann.y2 - ann.y1));
+      const hit = document.createElement('div');
+      hit.className = `ed-ann ${state.selectedId === ann.id ? 'selected' : ''}`;
+      hit.style.left = `${bx * 100}%`;
+      hit.style.top = `${by * 100}%`;
+      hit.style.width = `${bw * 100}%`;
+      hit.style.height = `${bh * 100}%`;
+      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit, false));
+      els.overlayLayer.appendChild(hit);
+      continue;
+    }
+
+    const el = document.createElement('div');
+    el.className = `ed-ann ${state.selectedId === ann.id ? 'selected' : ''}`;
+    el.style.left = `${ann.x * 100}%`;
+    el.style.top = `${ann.y * 100}%`;
+
+    if (ann.type === 'whiteout') {
+      el.classList.add('ed-ann-whiteout');
+      el.style.width = `${ann.w * 100}%`;
+      el.style.height = `${ann.h * 100}%`;
+      el.style.backgroundColor = ann.color || '#ffffff';
+    } else if (ann.type === 'highlight') {
+      el.classList.add('ed-ann-highlight');
+      el.style.width = `${ann.w * 100}%`;
+      el.style.height = `${ann.h * 100}%`;
+      el.style.backgroundColor = ann.color || '#fde047';
+      el.style.opacity = String(ann.opacity ?? 0.36);
+    } else if (ann.type === 'rect') {
+      el.style.width = `${ann.w * 100}%`;
+      el.style.height = `${ann.h * 100}%`;
+      el.style.border = `${ann.lineWidth || 2}px solid ${ann.color || '#4f46e5'}`;
+      if (ann.fillColor && ann.fillColor !== 'transparent') {
+        el.style.backgroundColor = ann.fillColor;
+      }
+    } else if (ann.type === 'image' || ann.type === 'signature') {
+      el.classList.add('ed-ann-img');
+      el.style.width = `${ann.w * 100}%`;
+      el.style.height = `${ann.h * 100}%`;
+      const img = document.createElement('img');
+      img.src = ann.dataUrl;
+      img.alt = ann.type;
+      el.appendChild(img);
+    } else if (ann.type === 'text') {
+      el.classList.add('ed-ann-text');
+      const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
+      el.style.fontSize = `${pxSize}px`;
+      el.style.color = ann.color || '#0f172a';
+      el.style.fontWeight = ann.bold ? '700' : '400';
+      el.style.fontStyle = ann.italic ? 'italic' : 'normal';
+      if (ann.bgColor && ann.bgColor !== 'transparent') {
+        el.style.backgroundColor = ann.bgColor;
+      }
+      el.textContent = ann.text || 'Teks baru';
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startInlineTextEdit(el, ann);
+      });
+    }
+
+    el.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, el, ann.type !== 'text'));
+
+    if (state.selectedId === ann.id && ['whiteout', 'highlight', 'rect', 'image', 'signature'].includes(ann.type)) {
+      const handle = document.createElement('div');
+      handle.className = 'ed-resize-handle';
+      handle.addEventListener('mousedown', (e) => startResizeAnn(e, ann));
+      el.appendChild(handle);
+    }
+
+    els.overlayLayer.appendChild(el);
+  }
+}
+
+function startInlineTextEdit(el, ann) {
+  el.contentEditable = 'true';
+  el.focus();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+
+  const finish = () => {
+    el.contentEditable = 'false';
+    const val = el.innerText.trimEnd();
+    if (!val) {
+      state.annotations = state.annotations.filter((a) => a.id !== ann.id);
+      if (state.selectedId === ann.id) state.selectedId = null;
+    } else {
+      ann.text = val;
+    }
+    pushHistory();
+    renderAnnotations();
+  };
+
+  el.addEventListener('blur', finish, { once: true });
+  el.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      el.blur();
+    }
+  });
+}
+
+function onAnnMouseDown(e, ann, el, resizable) {
+  if (state.activeTool !== 'select' && state.activeTool !== 'text') return;
+  if (el.contentEditable === 'true') return;
+  e.stopPropagation();
+
+  state.selectedId = ann.id;
+  syncStyleControlsFromSelection(ann);
+  renderAnnotations();
+  syncUiState();
+
+  // Dragging to move
+  const rect = els.overlayLayer.getBoundingClientRect();
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const orig = JSON.parse(JSON.stringify(ann));
+  let moved = false;
+
+  const onMove = (ev) => {
+    const dx = (ev.clientX - startX) / rect.width;
+    const dy = (ev.clientY - startY) / rect.height;
+    if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) moved = true;
+    if (!moved) return;
+
+    if (ann.type === 'draw') {
+      ann.points = orig.points.map((p) => ({ x: clamp01(p.x + dx), y: clamp01(p.y + dy) }));
+    } else if (ann.type === 'line') {
+      ann.x1 = clamp01(orig.x1 + dx);
+      ann.y1 = clamp01(orig.y1 + dy);
+      ann.x2 = clamp01(orig.x2 + dx);
+      ann.y2 = clamp01(orig.y2 + dy);
+    } else {
+      ann.x = clamp01(orig.x + dx);
+      ann.y = clamp01(orig.y + dy);
+    }
+    renderAnnotations();
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    if (moved) pushHistory();
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+}
+
+function startResizeAnn(e, ann) {
+  e.stopPropagation();
+  e.preventDefault();
+  const rect = els.overlayLayer.getBoundingClientRect();
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const origW = ann.w;
+  const origH = ann.h;
+
+  const onMove = (ev) => {
+    const dx = (ev.clientX - startX) / rect.width;
+    const dy = (ev.clientY - startY) / rect.height;
+    ann.w = Math.max(0.02, Math.min(1 - ann.x, origW + dx));
+    ann.h = Math.max(0.015, Math.min(1 - ann.y, origH + dy));
+    renderAnnotations();
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    pushHistory();
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+}
+
+function syncStyleControlsFromSelection(ann) {
+  if (!ann) return;
+  if (ann.color) {
+    state.color = ann.color;
+    els.colorInput.value = ann.color;
+  }
+  if (ann.type === 'text') {
+    state.bold = Boolean(ann.bold);
+    state.italic = Boolean(ann.italic);
+    state.textBgWhite = Boolean(ann.bgColor && ann.bgColor !== 'transparent');
+    els.boldBtn.classList.toggle('active', state.bold);
+    els.italicBtn.classList.toggle('active', state.italic);
+    els.textBgBtn.classList.toggle('active', state.textBgWhite);
+  }
+}
+
+// ==================== DRAWING & CREATING ANNOTATIONS ====================
+let dragState = null;
+
+els.overlayLayer.addEventListener('mousedown', (e) => {
+  if (!state.pdfDoc || !state.pages[state.currentPageIdx]) return;
+  const tool = state.activeTool;
+
+  // Panning in Hand mode
+  if (tool === 'hand') {
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const sl = els.viewport.scrollLeft;
+    const st = els.viewport.scrollTop;
+    const onMove = (ev) => {
+      els.viewport.scrollLeft = sl - (ev.clientX - sx);
+      els.viewport.scrollTop = st - (ev.clientY - sy);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return;
+  }
+
+  if (tool === 'select') {
+    state.selectedId = null;
+    renderAnnotations();
+    syncUiState();
+    return;
+  }
+
+  const rect = els.overlayLayer.getBoundingClientRect();
+  const nx = clamp01((e.clientX - rect.left) / rect.width);
+  const ny = clamp01((e.clientY - rect.top) / rect.height);
+  const pageId = state.pages[state.currentPageIdx].id;
+
+  // Type Text — instant inline editor right where clicked!
+  if (tool === 'text') {
+    const ann = {
+      id: genId(),
+      pageId,
+      type: 'text',
+      x: nx,
+      y: ny,
+      text: 'Ketik teks...',
+      fontSizeRatio: (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx),
+      color: state.color,
+      bold: state.bold,
+      italic: state.italic,
+      bgColor: state.textBgWhite ? '#ffffff' : 'transparent',
+    };
+    state.annotations.push(ann);
+    state.selectedId = ann.id;
+    renderAnnotations();
+    const domNodes = els.overlayLayer.querySelectorAll('.ed-ann-text');
+    const lastDom = domNodes[domNodes.length - 1];
+    if (lastDom) startInlineTextEdit(lastDom, ann);
+    setActiveTool('select');
+    return;
+  }
+
+  // Drag-to-create shapes, whiteout, highlight, line, freehand draw
+  if (['whiteout', 'highlight', 'rect', 'line', 'draw'].includes(tool)) {
+    let ann;
+    if (tool === 'draw') {
+      ann = {
+        id: genId(),
+        pageId,
+        type: 'draw',
+        points: [{ x: nx, y: ny }],
+        color: state.color,
+        lineWidth: Math.max(1.5, Math.round(state.fontSize / 6)),
+      };
+    } else if (tool === 'line') {
+      ann = {
+        id: genId(),
+        pageId,
+        type: 'line',
+        x1: nx,
+        y1: ny,
+        x2: nx,
+        y2: ny,
+        color: state.color,
+        lineWidth: Math.max(2, Math.round(state.fontSize / 6)),
+      };
+    } else {
+      ann = {
+        id: genId(),
+        pageId,
+        type: tool,
+        x: nx,
+        y: ny,
+        w: 0.01,
+        h: 0.01,
+        color: tool === 'whiteout' ? '#ffffff' : tool === 'highlight' ? (state.color === '#0f172a' ? '#fde047' : state.color) : state.color,
+        opacity: tool === 'highlight' ? 0.36 : 1,
+        lineWidth: 2,
+      };
+    }
+    state.annotations.push(ann);
+    state.selectedId = ann.id;
+    dragState = { ann, startX: nx, startY: ny, rect };
+
+    const onMove = (ev) => {
+      if (!dragState) return;
+      const cx = clamp01((ev.clientX - dragState.rect.left) / dragState.rect.width);
+      const cy = clamp01((ev.clientY - dragState.rect.top) / dragState.rect.height);
+      const a = dragState.ann;
+      if (a.type === 'draw') {
+        const last = a.points[a.points.length - 1];
+        if (Math.hypot(cx - last.x, cy - last.y) > 0.003) {
+          a.points.push({ x: cx, y: cy });
+        }
+      } else if (a.type === 'line') {
+        a.x2 = cx;
+        a.y2 = cy;
+      } else {
+        a.x = Math.min(dragState.startX, cx);
+        a.y = Math.min(dragState.startY, cy);
+        a.w = Math.max(0.015, Math.abs(cx - dragState.startX));
+        a.h = Math.max(0.012, Math.abs(cy - dragState.startY));
+      }
+      renderAnnotations();
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const a = dragState?.ann;
+      dragState = null;
+      if (a && a.type === 'draw' && a.points.length < 2) {
+        state.annotations = state.annotations.filter((x) => x.id !== a.id);
+      } else {
+        pushHistory();
+      }
+      renderAnnotations();
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
+});
+
+// ==================== QUICKSIGN MODAL ====================
+let qsMode = 'draw';
+let qsInk = '#0f172a';
+let qsDrawing = false;
+let qsHasStroke = false;
+let qsUploadedDataUrl = null;
+const qsCtx = els.qsCanvas.getContext('2d');
+qsCtx.lineCap = 'round';
+qsCtx.lineJoin = 'round';
+qsCtx.lineWidth = 2.6;
+
+function qsPos(e) {
+  const r = els.qsCanvas.getBoundingClientRect();
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  const cy = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: ((cx - r.left) / r.width) * els.qsCanvas.width,
+    y: ((cy - r.top) / r.height) * els.qsCanvas.height,
+  };
+}
+
+els.qsCanvas.addEventListener('mousedown', (e) => {
+  qsDrawing = true;
+  qsHasStroke = true;
+  const p = qsPos(e);
+  qsCtx.strokeStyle = qsInk;
+  qsCtx.beginPath();
+  qsCtx.moveTo(p.x, p.y);
+});
+els.qsCanvas.addEventListener('mousemove', (e) => {
+  if (!qsDrawing) return;
+  const p = qsPos(e);
+  qsCtx.lineTo(p.x, p.y);
+  qsCtx.stroke();
+});
+window.addEventListener('mouseup', () => { qsDrawing = false; });
+
+els.qsClearBtn.addEventListener('click', () => {
+  qsCtx.clearRect(0, 0, els.qsCanvas.width, els.qsCanvas.height);
+  qsHasStroke = false;
+});
+
+els.qsDots.forEach((dot) => {
+  dot.addEventListener('click', () => {
+    els.qsDots.forEach((d) => d.classList.remove('active'));
+    dot.classList.add('active');
+    qsInk = dot.dataset.qsInk;
+  });
+});
+
+els.qsTabs.forEach((tab) => {
+  tab.addEventListener('click', () => {
+    els.qsTabs.forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    qsMode = tab.dataset.qsTab;
+    els.qsDrawPane.classList.toggle('hidden', qsMode !== 'draw');
+    els.qsTypePane.classList.toggle('hidden', qsMode !== 'type');
+    els.qsUploadPane.classList.toggle('hidden', qsMode !== 'upload');
+  });
+});
+
+els.qsUploadInput.addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => { qsUploadedDataUrl = reader.result; };
+  reader.readAsDataURL(f);
+});
+
+els.qsPlaceBtn.addEventListener('click', () => {
+  if (!state.pdfDoc) {
+    showToast('Buka dokumen PDF terlebih dahulu.', 'error');
+    return;
+  }
+  let dataUrl = null;
+  if (qsMode === 'draw') {
+    if (!qsHasStroke) {
+      showToast('Gambar tanda tangan Anda terlebih dahulu.', 'error');
+      return;
+    }
+    dataUrl = els.qsCanvas.toDataURL('image/png');
+  } else if (qsMode === 'type') {
+    const txt = els.qsTypeInput.value.trim();
+    if (!txt) {
+      showToast('Ketik nama tanda tangan terlebih dahulu.', 'error');
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = 460;
+    c.height = 130;
+    const ctx = c.getContext('2d');
+    ctx.font = 'italic 52px Georgia, "Times New Roman", serif';
+    ctx.fillStyle = qsInk;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(txt, 16, 68);
+    dataUrl = c.toDataURL('image/png');
+  } else if (qsMode === 'upload') {
+    if (!qsUploadedDataUrl) {
+      showToast('Pilih gambar tanda tangan terlebih dahulu.', 'error');
+      return;
+    }
+    dataUrl = qsUploadedDataUrl;
+  }
+
+  const pageId = state.pages[state.currentPageIdx].id;
+  const ann = {
+    id: genId(),
+    pageId,
+    type: 'signature',
+    x: 0.62,
+    y: 0.74,
+    w: 0.26,
+    h: 0.09,
+    dataUrl,
+  };
+  state.annotations.push(ann);
+  state.selectedId = ann.id;
+  els.signModal.classList.add('hidden');
+  setActiveTool('select');
+  pushHistory();
+  renderAnnotations();
+  showToast('Tanda tangan ditempel! Geser & atur ukurannya sesuka Anda.', 'success');
+});
+
+// ==================== INSERT IMAGE ====================
+els.insertImgBtn.addEventListener('click', () => {
+  if (!state.pdfDoc) {
+    showToast('Buka dokumen PDF terlebih dahulu.', 'error');
+    return;
+  }
+  els.imageFileInput.click();
+});
+
+els.imageFileInput.addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (!f || !state.pdfDoc) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const aspect = img.height / Math.max(1, img.width);
+      const w = 0.25;
+      const h = Math.min(0.45, Math.max(0.05, (w * state.pageWidthPx * aspect) / Math.max(1, state.pageHeightPx)));
+      const pageId = state.pages[state.currentPageIdx].id;
+      const ann = {
+        id: genId(),
+        pageId,
+        type: 'image',
+        x: 0.35,
+        y: 0.35,
+        w,
+        h,
+        dataUrl: reader.result,
+      };
+      state.annotations.push(ann);
+      state.selectedId = ann.id;
+      setActiveTool('select');
+      pushHistory();
+      renderAnnotations();
+      showToast('Gambar ditambahkan! Geser & atur ukurannya.', 'success');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(f);
+});
+
+// ==================== FIND TEXT ACROSS PAGES ====================
+async function runFind() {
+  const q = els.findInput.value.trim().toLowerCase();
+  state.findMatches = [];
+  state.findCursor = 0;
+  if (!q || !state.pdfDoc) {
+    els.findResult.textContent = '0/0';
+    return;
+  }
+
+  for (let i = 0; i < state.pages.length; i += 1) {
+    const srcNum = state.pages[i].sourcePage;
+    let text = state.pageTextCache.get(srcNum);
+    if (text === undefined) {
+      const page = await state.pdfDoc.getPage(srcNum);
+      const tc = await page.getTextContent();
+      text = tc.items.map((it) => it.str || '').join(' ').toLowerCase();
+      state.pageTextCache.set(srcNum, text);
+    }
+    if (text.includes(q)) {
+      state.findMatches.push({ pageIdx: i });
+    }
+  }
+
+  if (state.findMatches.length === 0) {
+    els.findResult.textContent = '0/0';
+    showToast(`"${q}" tidak ditemukan di dokumen.`);
+    return;
+  }
+  jumpToFindMatch(0);
+}
+
+function jumpToFindMatch(idx) {
+  if (state.findMatches.length === 0) return;
+  state.findCursor = (idx + state.findMatches.length) % state.findMatches.length;
+  els.findResult.textContent = `${state.findCursor + 1}/${state.findMatches.length}`;
+  state.currentPageIdx = state.findMatches[state.findCursor].pageIdx;
+  renderActivePage();
+}
+
+// ==================== PRO-GATED SAVE & INLINE UPGRADE ====================
+function loadSnapScript() {
+  return new Promise((resolve, reject) => {
+    if (window.snap) return resolve();
+    if (!state.midtransInfo.clientKey) return reject(new Error('Midtrans belum dikonfigurasi di server.'));
+    const s = document.createElement('script');
+    s.src = `${state.midtransInfo.snapBaseUrl}/snap/snap.js`;
+    s.setAttribute('data-client-key', state.midtransInfo.clientKey);
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error('Gagal memuat Midtrans Snap.'));
+    document.head.appendChild(s);
+  });
+}
+
+function openUpgradeModal(reasonMsg = '') {
+  els.upgradeAlert.classList.add('hidden');
+  if (reasonMsg) {
+    els.upgradeAlert.textContent = reasonMsg;
+    els.upgradeAlert.classList.remove('hidden');
+  }
+  const proPlans = state.plans.filter((p) => Number(p.price_idr) > 0);
+  els.pricingGrid.innerHTML = proPlans
+    .map((p, idx) => {
+      const price = Number(p.price_idr).toLocaleString('id-ID');
+      const period = p.duration_days >= 85 ? '/ 3 bulan' : '/ bulan';
+      const feats = Array.isArray(p.features) ? p.features : [];
+      return `
+        <div class="ed-plan-card ${idx === 1 ? 'featured' : ''}">
+          <h4>${p.name}</h4>
+          <div class="ed-plan-price">Rp ${price} <span>${period}</span></div>
+          <ul>
+            <li>Simpan &amp; Unduh PDF dari Editor Online</li>
+            ${feats.slice(0, 4).map((f) => `<li>${f}</li>`).join('')}
+          </ul>
+          <button type="button" class="ed-primary-btn" data-ed-buy="${p.code}">
+            ${state.authenticated ? 'Bayar & Aktifkan Pro' : 'Masuk / Daftar untuk Pro'}
+          </button>
+        </div>
+      `;
+    })
+    .join('');
+
+  els.pricingGrid.querySelectorAll('[data-ed-buy]').forEach((btn) => {
+    btn.addEventListener('click', () => startInlineCheckout(btn.dataset.edBuy, btn));
+  });
+
+  els.upgradeModal.classList.remove('hidden');
+}
+
+async function startInlineCheckout(planCode, btn) {
+  if (!state.authenticated) {
+    window.location.href = `/login?next=${encodeURIComponent('/editor')}`;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = 'Memproses...';
+  els.upgradeAlert.classList.add('hidden');
+
+  try {
+    await loadSnapScript();
+    const res = await fetch('/api/billing/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planCode }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Gagal memulai pembayaran Midtrans.');
+
+    window.snap.pay(data.snapToken, {
+      onSuccess: async () => {
+        await syncOrderAndAutoSave(data.orderId);
+      },
+      onPending: async () => {
+        showToast('Menunggu konfirmasi pembayaran... Sistem akan cek otomatis.');
+        await syncOrderAndAutoSave(data.orderId);
+      },
+      onError: () => {
+        els.upgradeAlert.textContent = 'Pembayaran gagal. Silakan coba metode lain.';
+        els.upgradeAlert.classList.remove('hidden');
+      },
+      onClose: () => {
+        btn.disabled = false;
+        btn.textContent = 'Bayar & Aktifkan Pro';
+      },
+    });
+  } catch (err) {
+    els.upgradeAlert.textContent = err.message;
+    els.upgradeAlert.classList.remove('hidden');
+    btn.disabled = false;
+    btn.textContent = 'Bayar & Aktifkan Pro';
+  }
+}
+
+async function syncOrderAndAutoSave(orderId) {
+  for (let i = 0; i < 20; i += 1) {
+    const r = await fetch(`/api/billing/sync/${encodeURIComponent(orderId)}`, { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    if (d.status === 'paid' || d.isPro) {
+      await refreshSession();
+      els.upgradeModal.classList.add('hidden');
+      showToast('Kompress Pro aktif! Menyimpan PDF hasil editan Anda...', 'success');
+      await saveEditedPdf();
+      return;
+    }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+}
+
+async function saveEditedPdf() {
+  if (!state.originalFile || !state.pdfDoc) return;
+
+  if (!state.isPro) {
+    openUpgradeModal();
+    return;
+  }
+
+  els.saveBtn.disabled = true;
+  els.saveBtn.innerHTML = '<span>⏳ Menyimpan PDF...</span>';
+
+  try {
+    const pageIndexById = new Map(state.pages.map((p, idx) => [p.id, idx]));
+    const payload = {
+      pages: state.pages.map((p) => ({ sourcePage: p.sourcePage, extraRotate: p.extraRotate || 0 })),
+      annotations: state.annotations
+        .filter((a) => pageIndexById.has(a.pageId))
+        .map((a) => ({ ...a, pageIndex: pageIndexById.get(a.pageId) })),
+    };
+
+    const fd = new FormData();
+    fd.append('file', state.originalFile);
+    fd.append('outputName', state.filename.replace(/\.pdf$/i, ''));
+    fd.append('payload', JSON.stringify(payload));
+
+    const res = await fetch('/api/pdf/editor-save', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+
+    if (res.status === 403 && data.upgradeRequired) {
+      await refreshSession();
+      openUpgradeModal(data.error || 'Simpan PDF khusus pelanggan Kompress Pro.');
+      return;
+    }
+
+    if (!res.ok) {
+      throw new Error(data.error || `Gagal menyimpan PDF (HTTP ${res.status}).`);
+    }
+
+    const saved = data.files && data.files[0];
+    if (saved && saved.downloadUrl) {
+      const a = document.createElement('a');
+      a.href = saved.downloadUrl;
+      a.download = saved.outputName || 'dokumen-edited.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    state.dirty = false;
+    syncUiState();
+    showToast(`Berhasil disimpan & diunduh (${saved?.detail || 'PDF siap'})!`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal menyimpan PDF.', 'error');
+  } finally {
+    els.saveBtn.disabled = false;
+    els.saveBtn.innerHTML = '<span>💾 Simpan &amp; Unduh PDF</span><span class="ed-pro-chip">PRO</span>';
+  }
+}
+
+// ==================== EVENT BINDINGS ====================
+els.openBtn.addEventListener('click', () => els.pdfFileInput.click());
+els.emptyOpenBtn.addEventListener('click', (e) => { e.stopPropagation(); els.pdfFileInput.click(); });
+els.emptyState.addEventListener('click', () => els.pdfFileInput.click());
+els.pdfFileInput.addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  if (f) openPdfFile(f);
+});
+
+['dragenter', 'dragover'].forEach((evt) => {
+  els.viewport.addEventListener(evt, (e) => {
+    e.preventDefault();
+    els.emptyState.querySelector('.ed-empty-card')?.classList.add('drag-over');
+  });
+});
+['dragleave', 'drop'].forEach((evt) => {
+  els.viewport.addEventListener(evt, (e) => {
+    e.preventDefault();
+    els.emptyState.querySelector('.ed-empty-card')?.classList.remove('drag-over');
+  });
+});
+els.viewport.addEventListener('drop', (e) => {
+  const f = e.dataTransfer?.files?.[0];
+  if (f) openPdfFile(f);
+});
+
+els.toolBtns.forEach((btn) => btn.addEventListener('click', () => setActiveTool(btn.dataset.edTool)));
+els.quickSignBtn.addEventListener('click', () => {
+  if (!state.pdfDoc) { showToast('Buka dokumen PDF terlebih dahulu.', 'error'); return; }
+  els.signModal.classList.remove('hidden');
+});
+
+els.saveBtn.addEventListener('click', saveEditedPdf);
+els.upgradeTopBtn.addEventListener('click', () => openUpgradeModal());
+els.bannerUpgradeBtn.addEventListener('click', () => openUpgradeModal());
+
+document.querySelectorAll('[data-close-ed-modal]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.getElementById(btn.dataset.closeEdModal)?.classList.add('hidden');
+  });
+});
+
+// Style bar updates
+function applyStyleToSelected() {
+  if (!state.selectedId) return;
+  const ann = state.annotations.find((a) => a.id === state.selectedId);
+  if (!ann) return;
+  if (ann.type !== 'image' && ann.type !== 'signature') {
+    ann.color = state.color;
+  }
+  if (ann.type === 'text') {
+    ann.fontSizeRatio = (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx);
+    ann.bold = state.bold;
+    ann.italic = state.italic;
+    ann.bgColor = state.textBgWhite ? '#ffffff' : 'transparent';
+  }
+  pushHistory();
+  renderAnnotations();
+}
+
+els.colorInput.addEventListener('input', () => { state.color = els.colorInput.value; applyStyleToSelected(); });
+els.fontSizeSelect.addEventListener('change', () => { state.fontSize = Number(els.fontSizeSelect.value); applyStyleToSelected(); });
+els.boldBtn.addEventListener('click', () => { state.bold = !state.bold; els.boldBtn.classList.toggle('active', state.bold); applyStyleToSelected(); });
+els.italicBtn.addEventListener('click', () => { state.italic = !state.italic; els.italicBtn.classList.toggle('active', state.italic); applyStyleToSelected(); });
+els.textBgBtn.addEventListener('click', () => { state.textBgWhite = !state.textBgWhite; els.textBgBtn.classList.toggle('active', state.textBgWhite); applyStyleToSelected(); });
+
+els.undoBtn.addEventListener('click', () => restoreHistory(state.historyPos - 1));
+els.redoBtn.addEventListener('click', () => restoreHistory(state.historyPos + 1));
+els.deleteObjBtn.addEventListener('click', () => {
+  if (!state.selectedId) return;
+  state.annotations = state.annotations.filter((a) => a.id !== state.selectedId);
+  state.selectedId = null;
+  pushHistory();
+  renderAnnotations();
+});
+
+// Page actions
+els.rotatePageBtn.addEventListener('click', async () => {
+  if (!state.pages[state.currentPageIdx]) return;
+  state.pages[state.currentPageIdx].extraRotate = (state.pages[state.currentPageIdx].extraRotate + 90) % 360;
+  pushHistory();
+  await renderThumbnails();
+  await renderActivePage();
+});
+
+els.deletePageBtn.addEventListener('click', async () => {
+  if (state.pages.length <= 1) return;
+  const removed = state.pages.splice(state.currentPageIdx, 1)[0];
+  state.annotations = state.annotations.filter((a) => a.pageId !== removed.id);
+  state.currentPageIdx = Math.min(state.currentPageIdx, state.pages.length - 1);
+  state.selectedId = null;
+  pushHistory();
+  await renderThumbnails();
+  await renderActivePage();
+  showToast('Halaman dihapus (bisa dibatalkan dengan Undo).');
+});
+
+// Page navigation & Zoom
+els.firstPage.addEventListener('click', () => { state.currentPageIdx = 0; renderActivePage(); });
+els.prevPage.addEventListener('click', () => { if (state.currentPageIdx > 0) { state.currentPageIdx -= 1; renderActivePage(); } });
+els.nextPage.addEventListener('click', () => { if (state.currentPageIdx < state.pages.length - 1) { state.currentPageIdx += 1; renderActivePage(); } });
+els.lastPage.addEventListener('click', () => { state.currentPageIdx = state.pages.length - 1; renderActivePage(); });
+els.pageInput.addEventListener('change', () => {
+  const n = Number.parseInt(els.pageInput.value, 10);
+  if (Number.isFinite(n) && n >= 1 && n <= state.pages.length) {
+    state.currentPageIdx = n - 1;
+    renderActivePage();
+  }
+});
+
+els.zoomOut.addEventListener('click', () => { state.zoom = Math.max(0.5, Math.round((state.zoom - 0.15) * 100) / 100); renderActivePage(); });
+els.zoomIn.addEventListener('click', () => { state.zoom = Math.min(2.0, Math.round((state.zoom + 0.15) * 100) / 100); renderActivePage(); });
+els.zoomSlider.addEventListener('input', () => { state.zoom = Number(els.zoomSlider.value) / 100; renderActivePage(); });
+els.zoomFit.addEventListener('click', fitToWidth);
+
+// Find bar
+els.findToggleBtn.addEventListener('click', () => {
+  els.findBar.classList.toggle('hidden');
+  if (!els.findBar.classList.contains('hidden')) els.findInput.focus();
+});
+els.findClose.addEventListener('click', () => els.findBar.classList.add('hidden'));
+els.findInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runFind(); });
+els.findNext.addEventListener('click', () => jumpToFindMatch(state.findCursor + 1));
+els.findPrev.addEventListener('click', () => jumpToFindMatch(state.findCursor - 1));
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  const editingText = document.activeElement && (document.activeElement.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName));
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !editingText) {
+    e.preventDefault();
+    if (e.shiftKey) restoreHistory(state.historyPos + 1);
+    else restoreHistory(state.historyPos - 1);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !editingText) {
+    e.preventDefault();
+    restoreHistory(state.historyPos + 1);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && state.pdfDoc) {
+    e.preventDefault();
+    els.findBar.classList.remove('hidden');
+    els.findInput.focus();
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && !editingText && state.selectedId) {
+    e.preventDefault();
+    state.annotations = state.annotations.filter((a) => a.id !== state.selectedId);
+    state.selectedId = null;
+    pushHistory();
+    renderAnnotations();
+  }
+});
+
+// Init
+setActiveTool('select');
+refreshSession();
+syncUiState();

@@ -91,6 +91,7 @@ function createApp(options = {}) {
             'https://cloudflareinsights.com',
           ],
           fontSrc: ["'self'", 'data:'],
+          workerSrc: ["'self'", 'blob:'],
           objectSrc: ["'none'"],
         },
       },
@@ -121,14 +122,32 @@ function createApp(options = {}) {
     })
   );
 
+  // Self-hosted PDF.js for instant client-side rendering in /editor (zero external CDN needed)
+  app.use(
+    '/vendor/pdfjs',
+    express.static(path.join(__dirname, '..', 'node_modules', 'pdfjs-dist', 'build'), {
+      maxAge: '7d',
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('.mjs')) {
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+        }
+      },
+    })
+  );
+
   app.get('/favicon.ico', (_req, res) => {
     res.redirect(302, '/favicon.svg');
   });
 
-  // Dedicated Auth & Admin Dashboard Pages
+  // Dedicated Auth, Online PDF Editor & Admin Dashboard Pages
   app.get(['/login', '/register'], (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
     res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
+  });
+
+  app.get('/editor', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.sendFile(path.join(__dirname, '..', 'public', 'editor.html'));
   });
 
   app.get('/admin', (_req, res) => {

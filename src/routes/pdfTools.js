@@ -529,6 +529,49 @@ function createPdfToolsRouter({ storage, upload, config, db, authMiddleware }) {
     }
   });
 
+  // 11. Interactive Online PDF Editor — Save & Export Edited PDF (PRO ONLY!)
+  router.post(
+    '/editor-save',
+    guard('pdf-editor-save', true),
+    upload.single('file'),
+    async (req, res) => {
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'Unggah dokumen PDF sumber terlebih dahulu.' });
+        }
+        if (!checkUpload(req, res)) return;
+
+        let payload = {};
+        try {
+          payload = req.body.payload ? JSON.parse(req.body.payload) : {};
+        } catch {
+          return res.status(400).json({ error: 'Format data editan tidak valid.' });
+        }
+
+        const { buffer, pageCount, appliedCount } = await pdfTools.saveEditedPdf(
+          req.file.buffer,
+          payload
+        );
+
+        const sourceBase = storage.sanitizeBaseName(req.body.outputName || req.file.originalname);
+        const result = await persistOutputs(storage, [
+          {
+            buffer,
+            baseName: `${sourceBase}-edited`,
+            extension: '.pdf',
+            mimeType: 'application/pdf',
+            pageCount,
+            detail: `PDF Diedit (${appliedCount} elemen, ${pageCount} hal.)`,
+          },
+        ]);
+        await logUsage(req, 'pdf-editor-save', [req.file]);
+        return res.json(result);
+      } catch (err) {
+        return res.status(400).json({ error: err.message || 'Gagal menyimpan hasil edit PDF.' });
+      }
+    }
+  );
+
   return router;
 }
 

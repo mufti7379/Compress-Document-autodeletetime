@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kompress Pro — Editor PDF Online</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/editor.css?v=20261214-1" />
+</head>
+<body>
+  <div class="ed-app">
+    <!-- ==================== TOP TITLE BAR (DARK SLATE + INDIGO) ==================== -->
+    <header class="ed-titlebar">
+      <div class="ed-title-left">
+        <a href="/" class="ed-brand" title="Kembali ke Kompress Studio Pro">
+          <span class="ed-brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <path d="M12 18v-6" />
+              <path d="m9 15 3 3 3-3" />
+            </svg>
+          </span>
+          <span class="ed-brand-text">Kompress <strong>Pro</strong> Editor</span>
+        </a>
+        <span class="ed-doc-tab" id="edDocTitle">Belum ada dokumen dibuka</span>
+        <span id="edUnsavedDot" class="ed-unsaved hidden" title="Ada perubahan belum disimpan">● Belum disimpan</span>
+      </div>
+
+      <div class="ed-title-right">
+        <input id="edPdfFileInput" type="file" accept=".pdf,application/pdf" hidden />
+        <input id="edImageFileInput" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+        <button id="edOpenBtn" type="button" class="ed-top-btn">📂 Buka PDF</button>
+        <span id="edPlanBadge" class="ed-plan-badge">Tamu</span>
+        <button id="edUpgradeTopBtn" type="button" class="ed-top-btn ed-top-pro hidden">★ Upgrade Pro</button>
+        <button id="edSaveBtn" type="button" class="ed-save-btn" disabled>
+          <span>💾 Simpan &amp; Unduh PDF</span>
+          <span class="ed-pro-chip">PRO</span>
+        </button>
+        <a href="/" class="ed-top-btn ed-back-link">← Suite</a>
+      </div>
+    </header>
+
+    <!-- ==================== DESKTOP RIBBON TOOLBAR ==================== -->
+    <section class="ed-ribbon" aria-label="Toolbar Editor PDF">
+      <!-- Group 1: Navigate & Select -->
+      <div class="ed-ribbon-group">
+        <div class="ed-ribbon-btns">
+          <button type="button" class="ed-tool-btn" data-ed-tool="hand" title="Geser tampilan dokumen (H)">
+            <span class="ed-ico">✋</span><span>Hand</span>
+          </button>
+          <button type="button" class="ed-tool-btn active" data-ed-tool="select" title="Pilih, geser, atau hapus elemen editan (V)">
+            <span class="ed-ico">↖️</span><span>Select</span>
+          </button>
+        </div>
+        <div class="ed-group-label">Navigasi</div>
+      </div>
+
+      <!-- Group 2: Edit & Annotate -->
+      <div class="ed-ribbon-group">
+        <div class="ed-ribbon-btns">
+          <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk mengetik teks (T)">
+            <span class="ed-ico">T</span><span>Type Text</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="whiteout" title="Tutup teks/bagian lama dengan blok putih agar bisa ditimpa (E)">
+            <span class="ed-ico">⬜</span><span>Erase</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="highlight" title="Stabilo / sorot teks penting">
+            <span class="ed-ico">🖍️</span><span>Highlight</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="draw" title="Coret bebas dengan pena">
+            <span class="ed-ico">✏️</span><span>Draw</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="rect" title="Gambar kotak / bingkai">
+            <span class="ed-ico">▢</span><span>Kotak</span>
+          </button>
+          <button type="button" class="ed-tool-btn" data-ed-tool="line" title="Gambar garis lurus / garis bawah">
+            <span class="ed-ico">╱</span><span>Garis</span>
+          </button>
+        </div>
+        <div class="ed-group-label">Edit &amp; Review</div>
+      </div>
+
+      <!-- Group 3: QuickSign & Image -->
+      <div class="ed-ribbon-group">
+        <div class="ed-ribbon-btns">
+          <button id="edQuickSignBtn" type="button" class="ed-tool-btn" title="Buat &amp; tempel tanda tangan digital">
+            <span class="ed-ico">✒️</span><span>QuickSign</span>
+          </button>
+          <button id="edInsertImgBtn" type="button" class="ed-tool-btn" title="Sisipkan gambar / stempel PNG atau JPG">
+            <span class="ed-ico">🖼️</span><span>Gambar</span>
+          </button>
+        </div>
+        <div class="ed-group-label">Tanda Tangan</div>
+      </div>
+
+      <!-- Group 4: Style & History -->
+      <div class="ed-ribbon-group">
+        <div class="ed-style-controls">
+          <div class="ed-style-row">
+            <label class="ed-mini-ctl" title="Warna teks / garis / stabilo">
+              <input id="edColorInput" type="color" value="#0f172a" />
+            </label>
+            <select id="edFontSizeSelect" class="ed-mini-select" title="Ukuran huruf / ketebalan">
+              <option value="10">10 pt</option>
+              <option value="12">12 pt</option>
+              <option value="14" selected>14 pt</option>
+              <option value="16">16 pt</option>
+              <option value="18">18 pt</option>
+              <option value="22">22 pt</option>
+              <option value="28">28 pt</option>
+              <option value="36">36 pt</option>
+            </select>
+            <button id="edBoldBtn" type="button" class="ed-mini-btn" title="Tebal (Bold)"><strong>B</strong></button>
+            <button id="edItalicBtn" type="button" class="ed-mini-btn" title="Miring (Italic)"><em>I</em></button>
+            <button id="edTextBgBtn" type="button" class="ed-mini-btn" title="Beri latar belakang putih pada kotak teks (cocok untuk menimpa teks lama)">BG</button>
+          </div>
+          <div class="ed-style-row">
+            <button id="edUndoBtn" type="button" class="ed-mini-btn" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+            <button id="edRedoBtn" type="button" class="ed-mini-btn" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+            <button id="edDeleteObjBtn" type="button" class="ed-mini-btn ed-danger" title="Hapus elemen terpilih (Delete)" disabled>🗑 Hapus</button>
+          </div>
+        </div>
+        <div class="ed-group-label">Format &amp; Aksi</div>
+      </div>
+
+      <!-- Group 5: Page Layout -->
+      <div class="ed-ribbon-group">
+        <div class="ed-ribbon-btns">
+          <button id="edRotatePageBtn" type="button" class="ed-tool-btn" title="Putar halaman aktif 90° searah jarum jam" disabled>
+            <span class="ed-ico">↻</span><span>Putar 90°</span>
+          </button>
+          <button id="edDeletePageBtn" type="button" class="ed-tool-btn" title="Hapus halaman aktif dari dokumen" disabled>
+            <span class="ed-ico">🗑️</span><span>Hapus Hal.</span>
+          </button>
+        </div>
+        <div class="ed-group-label">Page Layout</div>
+      </div>
+
+      <!-- Group 6: Document Search -->
+      <div class="ed-ribbon-group ed-ribbon-last">
+        <div class="ed-ribbon-btns">
+          <button id="edFindToggleBtn" type="button" class="ed-tool-btn" title="Cari teks di seluruh halaman PDF (Ctrl+F)" disabled>
+            <span class="ed-ico">🔍</span><span>Find</span>
+          </button>
+        </div>
+        <div class="ed-group-label">Dokumen</div>
+      </div>
+    </section>
+
+    <!-- Free Mode Notice Ribbon (Hidden automatically for Pro subscribers) -->
+    <div id="edFreeBanner" class="ed-free-banner hidden">
+      <span>✨ <strong>Mode Uji Coba Gratis:</strong> Anda bebas mengedit teks, menghapus, menyorot, dan menandatangani PDF di sini. <strong>Simpan &amp; Unduh hasil PDF</strong> tersedia khusus pelanggan <strong>Kompress Pro</strong> (mulai Rp 30rb/bln).</span>
+      <button id="edBannerUpgradeBtn" type="button" class="ed-banner-cta">Aktifkan Kompress Pro</button>
+    </div>
+
+    <!-- ==================== MAIN WORKSPACE (THUMBNAILS + CANVAS) ==================== -->
+    <div class="ed-body">
+      <!-- Left Page Thumbnails Sidebar -->
+      <aside class="ed-sidebar" aria-label="Daftar halaman PDF">
+        <div class="ed-sidebar-head">
+          <span>Halaman</span>
+          <span id="edThumbCount" class="ed-thumb-count">0</span>
+        </div>
+        <div id="edThumbList" class="ed-thumb-list">
+          <div class="ed-thumb-empty">Buka PDF untuk melihat daftar halaman</div>
+        </div>
+      </aside>
+
+      <!-- Center Document Viewport -->
+      <main id="edViewport" class="ed-viewport">
+        <!-- Floating Find Bar -->
+        <div id="edFindBar" class="ed-findbar hidden">
+          <input id="edFindInput" type="text" placeholder="Cari kata di dalam PDF..." />
+          <span id="edFindResult" class="ed-find-res">0/0</span>
+          <button id="edFindPrev" type="button" class="ed-mini-btn" title="Sebelumnya">↑</button>
+          <button id="edFindNext" type="button" class="ed-mini-btn" title="Berikutnya">↓</button>
+          <button id="edFindClose" type="button" class="ed-mini-btn" title="Tutup">✕</button>
+        </div>
+
+        <!-- Toast / Alert -->
+        <div id="edToast" class="ed-toast hidden" role="status"></div>
+
+        <!-- Empty Dropzone State -->
+        <div id="edEmptyState" class="ed-empty-state" tabindex="0" role="button">
+          <div class="ed-empty-card">
+            <div class="ed-empty-icon">📄</div>
+            <h2>Buka Dokumen PDF untuk Diedit Secara Online</h2>
+            <p>
+              Tarik &amp; lepas file PDF ke sini atau klik untuk memilih.<br />
+              Tambahkan teks, tutup/ganti tulisan (<em>Erase</em>), stabilo, tanda tangan <em>QuickSign</em>, gambar, hingga putar &amp; hapus halaman langsung di browser.
+            </p>
+            <button id="edEmptyOpenBtn" type="button" class="ed-primary-btn">📂 Pilih File PDF</button>
+            <p class="ed-empty-note">🔒 Dokumen dirender langsung di browser Anda — cepat &amp; privat. Simpan ke PDF permanen khusus pelanggan Kompress Pro.</p>
+          </div>
+        </div>
+
+        <!-- Active Page Stage -->
+        <div id="edStageWrap" class="ed-stage-wrap hidden">
+          <div id="edPageContainer" class="ed-page-container">
+            <canvas id="edPdfCanvas" class="ed-pdf-canvas"></canvas>
+            <svg id="edVectorLayer" class="ed-vector-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+            <div id="edOverlayLayer" class="ed-overlay-layer"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- ==================== BOTTOM STATUS BAR ==================== -->
+    <footer class="ed-statusbar">
+      <div class="ed-status-left">
+        <span id="edToolHint">Pilih alat di toolbar atas untuk mulai mengedit PDF</span>
+        <span id="edEditCount" class="ed-edit-pill">0 editan</span>
+      </div>
+
+      <div class="ed-status-center">
+        <button id="edFirstPage" type="button" class="ed-nav-btn" title="Halaman pertama" disabled>⏮</button>
+        <button id="edPrevPage" type="button" class="ed-nav-btn" title="Halaman sebelumnya" disabled>◀</button>
+        <input id="edPageInput" type="number" min="1" value="1" class="ed-page-num" disabled />
+        <span id="edPageTotal" class="ed-page-of">OF 0</span>
+        <button id="edNextPage" type="button" class="ed-nav-btn" title="Halaman berikutnya" disabled>▶</button>
+        <button id="edLastPage" type="button" class="ed-nav-btn" title="Halaman terakhir" disabled>⏭</button>
+      </div>
+
+      <div class="ed-status-right">
+        <button id="edZoomOut" type="button" class="ed-nav-btn" title="Perkecil" disabled>−</button>
+        <input id="edZoomSlider" type="range" min="50" max="200" step="10" value="110" disabled />
+        <button id="edZoomIn" type="button" class="ed-nav-btn" title="Perbesar" disabled>+</button>
+        <span id="edZoomLabel" class="ed-zoom-val">110%</span>
+        <button id="edZoomFit" type="button" class="ed-nav-btn" title="Sesuaikan lebar layar" disabled>Fit</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ==================== MODAL: QUICKSIGN ==================== -->
+  <div id="edSignModal" class="ed-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="ed-modal">
+      <div class="ed-modal-head">
+        <h3>✒️ QuickSign — Buat Tanda Tangan Digital</h3>
+        <button type="button" class="ed-mini-btn" data-close-ed-modal="edSignModal">✕</button>
+      </div>
+      <div class="ed-tabs">
+        <button type="button" class="ed-tab active" data-qs-tab="draw">Gambar</button>
+        <button type="button" class="ed-tab" data-qs-tab="type">Ketik</button>
+        <button type="button" class="ed-tab" data-qs-tab="upload">Upload PNG</button>
+      </div>
+      <div id="qsDrawPane" class="ed-modal-pane">
+        <canvas id="qsCanvas" width="420" height="150" class="qs-canvas"></canvas>
+        <div class="qs-bar">
+          <div class="qs-colors">
+            <button type="button" class="qs-dot active" data-qs-ink="#0f172a" style="background:#0f172a"></button>
+            <button type="button" class="qs-dot" data-qs-ink="#1d4ed8" style="background:#1d4ed8"></button>
+            <button type="button" class="qs-dot" data-qs-ink="#b91c1c" style="background:#b91c1c"></button>
+          </div>
+          <button id="qsClearBtn" type="button" class="ed-mini-btn">Bersihkan</button>
+        </div>
+      </div>
+      <div id="qsTypePane" class="ed-modal-pane hidden">
+        <input id="qsTypeInput" type="text" class="ed-text-field" placeholder="Ketik nama tanda tangan Anda..." />
+        <p class="ed-help">Akan dirender dengan gaya kaligrafi tanda tangan yang rapi.</p>
+      </div>
+      <div id="qsUploadPane" class="ed-modal-pane hidden">
+        <input id="qsUploadInput" type="file" accept="image/png,image/jpeg,image/webp" class="ed-text-field" />
+        <p class="ed-help">Gunakan PNG transparan agar hasil tanda tangan menyatu dengan dokumen.</p>
+      </div>
+      <div class="ed-modal-foot">
+        <button type="button" class="ed-mini-btn" data-close-ed-modal="edSignModal">Batal</button>
+        <button id="qsPlaceBtn" type="button" class="ed-primary-btn">Tempel ke Halaman</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: PRO REQUIRED / UPGRADE TO SAVE ==================== -->
+  <div id="edUpgradeModal" class="ed-modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="ed-modal ed-modal-lg">
+      <div class="ed-modal-head">
+        <h3>★ Aktifkan Kompress Pro untuk Menyimpan PDF</h3>
+        <button type="button" class="ed-mini-btn" data-close-ed-modal="edUpgradeModal">✕</button>
+      </div>
+      <p class="ed-upgrade-lead">
+        Tenang, <strong>seluruh hasil editan Anda masih aman di halaman ini</strong>! Berlangganan <strong>Kompress Pro</strong> untuk menyimpan &amp; mengunduh PDF hasil editan, membuka seluruh alat PDF Pro, AI Dokumen hingga 100 halaman, serta kuota besar setiap hari.
+      </p>
+      <div id="edUpgradeAlert" class="ed-inline-alert hidden"></div>
+      <div id="edPricingGrid" class="ed-pricing-grid"></div>
+      <div class="ed-upgrade-foot">
+        <span class="ed-help">🔒 Pembayaran instan via Midtrans (QRIS, VA Bank, GoPay, OVO, DANA, Kartu). Paket aktif otomatis dalam hitungan detik.</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/editor.js?v=20261214-1"></script>
+</body>
+</html>

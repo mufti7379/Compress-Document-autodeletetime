@@ -910,6 +910,253 @@ async function ocrPdf(buffer, options = {}) {
   }
 }
 
+function parseHexColorRgb(hex, fallback = [0.06, 0.09, 0.16]) {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return rgb(
+      parseInt(clean.slice(0, 2), 16) / 255,
+      parseInt(clean.slice(2, 4), 16) / 255,
+      parseInt(clean.slice(4, 6), 16) / 255
+    );
+  }
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return rgb(
+      parseInt(clean[0] + clean[0], 16) / 255,
+      parseInt(clean[1] + clean[1], 16) / 255,
+      parseInt(clean[2] + clean[2], 16) / 255
+    );
+  }
+  return rgb(fallback[0], fallback[1], fallback[2]);
+}
+
+function sanitizePdfText(str) {
+  return String(str ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2022/g, '*')
+    .replace(/[^\x0A\x20-\x7E\xA0-\xFF]/g, '?');
+}
+
+function clamp01(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(1, n));
+}
+
+/**
+ * 11. Interactive Online PDF Editor — Bake all page edits (text, whiteout/erase, highlight,
+ *     shapes, freehand draw, signatures, images, page rotation & deletion) into a new PDF!
+ */
+async function saveEditedPdf(pdfBuffer, payload = {}) {
+  const src = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  const totalSourcePages = src.getPageCount();
+
+  const rawPages = Array.isArray(payload.pages) && payload.pages.length > 0
+    ? payload.pages
+    : Array.from({ length: totalSourcePages }, (_, i) => ({ sourcePage: i + 1, extraRotate: 0 }));
+
+  const out = await PDFDocument.create();
+  const fontRegular = await out.embedFont(StandardFonts.Helvetica);
+  const fontBold = await out.embedFont(StandardFonts.HelveticaBold);
+  const fontItalic = await out.embedFont(StandardFonts.HelveticaOblique);
+  const fontBoldItalic = await out.embedFont(StandardFonts.HelveticaBoldOblique);
+
+  const builtPages = [];
+  for (const spec of rawPages) {
+    const srcNum = Number.parseInt(spec.sourcePage ?? spec.pageNumber, 10);
+    if (!Number.isFinite(srcNum) || srcNum < 1 || srcNum > totalSourcePages) {
+      throw new Error(`Nomor halaman tidak valid: ${spec.sourcePage}`);
+    }
+    const [copied] = await out.copyPages(src, [srcNum - 1]);
+    const extraRot = ((Number(spec.extraRotate ?? spec.rotate ?? 0) % 360) + 360) % 360;
+    const baseRot = ((copied.getRotation().angle || 0) % 360 + 360) % 360;
+    const finalRot = (baseRot + extraRot) % 360;
+    if (extraRot !== 0) {
+      copied.setRotation(degrees(finalRot));
+    }
+    out.addPage(copied);
+    builtPages.push({ page: copied, sourcePage: srcNum, rotation: finalRot });
+  }
+
+  if (builtPages.length === 0) {
+    throw new Error('Minimal 1 halaman harus dipertahankan pada dokumen.');
+  }
+
+  const annotations = Array.isArray(payload.annotations) ? payload.annotations : [];
+  const imageCache = new Map();
+  let appliedCount = 0;
+
+  for (const ann of annotations) {
+    if (!ann || typeof ann !== 'object') continue;
+    const pageIdx = Number.isInteger(ann.pageIndex)
+      ? ann.pageIndex
+      : builtPages.findIndex((p) => p.sourcePage === Number(ann.sourcePage || 1));
+    if (pageIdx < 0 || pageIdx >= builtPages.length) continue;
+
+    const { page, rotation } = builtPages[pageIdx];
+    const { width: pageW, height: pageH } = page.getSize();
+    const rot = rotation;
+
+    // Map normalized display-space point (0..1 top-left) to PDF page space
+    const mapPt = (nx, ny) => {
+      const cx = clamp01(nx);
+      const cy = clamp01(ny);
+      if (rot === 90) return { x: cy * pageW, y: cx * pageH };
+      if (rot === 180) return { x: (1 - cx) * pageW, y: cy * pageH };
+      if (rot === 270) return { x: (1 - cy) * pageW, y: (1 - cx) * pageH };
+      return { x: cx * pageW, y: (1 - cy) * pageH };
+    };
+
+    const mapRect = (nx, ny, nw, nh) => {
+      const p1 = mapPt(nx, ny);
+      const p2 = mapPt(nx + nw, ny + nh);
+      const x = Math.min(p1.x, p2.x);
+      const y = Math.min(p1.y, p2.y);
+      const width = Math.max(1, Math.abs(p2.x - p1.x));
+      const height = Math.max(1, Math.abs(p2.y - p1.y));
+      return { x, y, width, height };
+    };
+
+    const dispW = rot === 90 || rot === 270 ? pageH : pageW;
+    const dispH = rot === 90 || rot === 270 ? pageW : pageH;
+
+    if (ann.type === 'whiteout') {
+      const r = mapRect(ann.x, ann.y, ann.w, ann.h);
+      page.drawRectangle({
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        color: parseHexColorRgb(ann.color || '#ffffff', [1, 1, 1]),
+        opacity: 1,
+      });
+      appliedCount += 1;
+    } else if (ann.type === 'highlight') {
+      const r = mapRect(ann.x, ann.y, ann.w, ann.h);
+      page.drawRectangle({
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        color: parseHexColorRgb(ann.color || '#fde047', [0.99, 0.88, 0.28]),
+        opacity: Math.max(0.1, Math.min(0.85, Number(ann.opacity ?? 0.36))),
+      });
+      appliedCount += 1;
+    } else if (ann.type === 'rect') {
+      const r = mapRect(ann.x, ann.y, ann.w, ann.h);
+      const opts = {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+        borderColor: parseHexColorRgb(ann.color || '#4f46e5', [0.31, 0.27, 0.9]),
+        borderWidth: Math.max(0.5, Math.min(12, Number(ann.lineWidth || 2))),
+      };
+      if (ann.fillColor && ann.fillColor !== 'transparent') {
+        opts.color = parseHexColorRgb(ann.fillColor, [1, 1, 1]);
+        opts.opacity = Math.max(0.05, Math.min(1, Number(ann.fillOpacity ?? 0.15)));
+      }
+      page.drawRectangle(opts);
+      appliedCount += 1;
+    } else if (ann.type === 'line') {
+      const start = mapPt(ann.x1, ann.y1);
+      const end = mapPt(ann.x2, ann.y2);
+      page.drawLine({
+        start,
+        end,
+        thickness: Math.max(0.5, Math.min(14, Number(ann.lineWidth || 2))),
+        color: parseHexColorRgb(ann.color || '#dc2626', [0.86, 0.15, 0.15]),
+        opacity: Math.max(0.1, Math.min(1, Number(ann.opacity ?? 1))),
+      });
+      appliedCount += 1;
+    } else if (ann.type === 'draw' && Array.isArray(ann.points) && ann.points.length >= 2) {
+      const color = parseHexColorRgb(ann.color || '#1e293b', [0.12, 0.16, 0.23]);
+      const thickness = Math.max(0.5, Math.min(14, Number(ann.lineWidth || 2.2)));
+      const opacity = Math.max(0.1, Math.min(1, Number(ann.opacity ?? 1)));
+      for (let k = 1; k < ann.points.length; k += 1) {
+        const pA = mapPt(ann.points[k - 1].x, ann.points[k - 1].y);
+        const pB = mapPt(ann.points[k].x, ann.points[k].y);
+        page.drawLine({ start: pA, end: pB, thickness, color, opacity });
+      }
+      appliedCount += 1;
+    } else if (ann.type === 'text') {
+      const cleanText = sanitizePdfText(ann.text).trimEnd();
+      if (!cleanText) continue;
+      const font =
+        ann.bold && ann.italic
+          ? fontBoldItalic
+          : ann.bold
+          ? fontBold
+          : ann.italic
+          ? fontItalic
+          : fontRegular;
+      const fontSize = Math.max(
+        6,
+        Math.min(96, Number(ann.fontSizeRatio ? ann.fontSizeRatio * dispH : ann.fontSize || 14))
+      );
+      const lineHeight = fontSize * 1.25;
+      const lines = cleanText.split('\n');
+      const textColor = parseHexColorRgb(ann.color || '#0f172a', [0.06, 0.09, 0.16]);
+
+      if (ann.bgColor && ann.bgColor !== 'transparent') {
+        const maxLineW = Math.max(...lines.map((ln) => font.widthOfTextAtSize(ln || ' ', fontSize)));
+        const boxW = (maxLineW + 8) / Math.max(1, dispW);
+        const boxH = (lines.length * lineHeight + 4) / Math.max(1, dispH);
+        const bgRect = mapRect(ann.x, ann.y, boxW, boxH);
+        page.drawRectangle({
+          x: bgRect.x,
+          y: bgRect.y,
+          width: bgRect.width,
+          height: bgRect.height,
+          color: parseHexColorRgb(ann.bgColor, [1, 1, 1]),
+          opacity: 1,
+        });
+      }
+
+      for (let li = 0; li < lines.length; li += 1) {
+        const lineYRatio = clamp01(ann.y) + ((li + 0.85) * lineHeight) / Math.max(1, dispH);
+        const pt = mapPt(ann.x, lineYRatio);
+        page.drawText(lines[li], {
+          x: pt.x,
+          y: pt.y,
+          size: fontSize,
+          font,
+          color: textColor,
+          ...(rot !== 0 ? { rotate: degrees(rot) } : {}),
+        });
+      }
+      appliedCount += 1;
+    } else if ((ann.type === 'image' || ann.type === 'signature') && ann.dataUrl) {
+      const m = String(ann.dataUrl).match(/^data:image\/(?:png|jpeg|jpg|webp);base64,(.+)$/i);
+      if (!m) continue;
+      let embedded = imageCache.get(ann.dataUrl);
+      if (!embedded) {
+        const rawImg = Buffer.from(m[1], 'base64');
+        const pngBuf = await sharp(rawImg, { failOn: 'none' }).png().toBuffer();
+        embedded = await out.embedPng(pngBuf);
+        imageCache.set(ann.dataUrl, embedded);
+      }
+      const r = mapRect(ann.x, ann.y, ann.w, ann.h);
+      page.drawImage(embedded, {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+      });
+      appliedCount += 1;
+    }
+  }
+
+  const bytes = await out.save({ useObjectStreams: true });
+  return {
+    buffer: Buffer.from(bytes),
+    pageCount: builtPages.length,
+    appliedCount,
+  };
+}
+
 module.exports = {
   OFFICE_EXTENSIONS,
   detectEngines,
@@ -926,6 +1173,7 @@ module.exports = {
   renderPageThumbnails,
   visualEditPdf,
   signPdf,
+  saveEditedPdf,
   pdfToWord,
   ocrPdf,
 };
