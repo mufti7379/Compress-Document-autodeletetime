@@ -14,6 +14,23 @@ const TOOL_HINTS = {
   line: 'Mode Garis: Seret dari titik awal ke titik akhir untuk menggambar garis lurus.',
 };
 
+const FONT_CSS_MAP = {
+  helvetica: 'Helvetica, Arial, sans-serif',
+  times: '"Times New Roman", Times, Georgia, serif',
+  courier: '"Courier New", Courier, monospace',
+};
+
+function getFontCss(family) {
+  return FONT_CSS_MAP[family] || FONT_CSS_MAP.helvetica;
+}
+
+function detectPdfFontFamily(fontStyleName = '') {
+  const s = String(fontStyleName || '').toLowerCase();
+  if (s.includes('courier') || s.includes('mono') || s.includes('consolas')) return 'courier';
+  if (s.includes('times') || s.includes('serif') || s.includes('georgia') || s.includes('cambria')) return 'times';
+  return 'helvetica';
+}
+
 const state = {
   pdfDoc: null,
   originalFile: null,
@@ -27,6 +44,7 @@ const state = {
   activeTool: 'edit-text',
   editingAnnId: null,
   color: '#0f172a',
+  fontFamily: 'helvetica',
   fontSize: 14,
   bold: false,
   italic: false,
@@ -69,6 +87,7 @@ const els = {
   quickSignBtn: document.getElementById('edQuickSignBtn'),
   insertImgBtn: document.getElementById('edInsertImgBtn'),
   colorInput: document.getElementById('edColorInput'),
+  fontFamilySelect: document.getElementById('edFontFamilySelect'),
   fontSizeSelect: document.getElementById('edFontSizeSelect'),
   boldBtn: document.getElementById('edBoldBtn'),
   italicBtn: document.getElementById('edItalicBtn'),
@@ -389,6 +408,10 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
       const wPx = Math.max(8, (item.width || 0) * viewport.scale);
       const xPx = tx[4];
       const yPx = tx[5] - fontH * 0.88;
+      const styleInfo = tc.styles && item.fontName ? tc.styles[item.fontName] : null;
+      const detectedFamily = detectPdfFontFamily(
+        `${item.fontName || ''} ${styleInfo?.fontFamily || ''}`
+      );
       rawItems.push({
         text: str,
         x: xPx,
@@ -396,6 +419,7 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         w: wPx,
         h: fontH * 1.22,
         fontH,
+        fontFamily: detectedFamily,
         baseline: tx[5],
       });
     }
@@ -453,6 +477,7 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           bgW: nw,
           bgH: nh,
           text: blk.text.trim(),
+          fontFamily: blk.fontFamily || state.fontFamily || 'helvetica',
           fontSizeRatio: Math.max(0.009, Math.min(0.08, (blk.fontH * 0.92) / pageH)),
           color: '#0f172a',
           bold: false,
@@ -647,6 +672,7 @@ function renderAnnotations() {
       }
       el.classList.add('ed-ann-text');
       const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
+      el.style.fontFamily = getFontCss(ann.fontFamily);
       el.style.fontSize = `${pxSize}px`;
       el.style.color = ann.color || '#0f172a';
       el.style.fontWeight = ann.bold ? '700' : '400';
@@ -706,6 +732,7 @@ function createAndEditNewText(nx, ny) {
     x: nx,
     y: ny,
     text: '',
+    fontFamily: state.fontFamily || 'helvetica',
     fontSizeRatio: Math.max(0.01, (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx)),
     color: state.color,
     bold: state.bold,
@@ -755,6 +782,14 @@ function mountFloatingTextEditorDom(ann) {
   okBtn.className = 'ed-float-ok';
   okBtn.textContent = '✓ Selesai';
 
+  const fontSel = document.createElement('select');
+  fontSel.title = 'Pilih jenis font';
+  fontSel.innerHTML =
+    `<option value="helvetica">Helvetica</option>` +
+    `<option value="times">Times New Roman</option>` +
+    `<option value="courier">Courier New</option>`;
+  fontSel.value = ann.fontFamily || 'helvetica';
+
   const smallerBtn = document.createElement('button');
   smallerBtn.type = 'button';
   smallerBtn.textContent = 'A−';
@@ -776,13 +811,14 @@ function mountFloatingTextEditorDom(ann) {
   delBtn.textContent = '🗑';
   delBtn.title = 'Hapus teks';
 
-  bar.append(okBtn, smallerBtn, biggerBtn, boldBtn, delBtn);
+  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, delBtn);
 
   const ta = document.createElement('textarea');
   ta.className = 'ed-float-textarea';
   ta.placeholder = 'Ketik teks di sini...';
   ta.value = ann.text || '';
   const pxSize = Math.max(10, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
+  ta.style.fontFamily = getFontCss(ann.fontFamily);
   ta.style.fontSize = `${pxSize}px`;
   ta.style.color = ann.color || '#0f172a';
   ta.style.fontWeight = ann.bold ? '700' : '400';
@@ -813,6 +849,13 @@ function mountFloatingTextEditorDom(ann) {
 
   okBtn.addEventListener('click', () => finalize(true));
   delBtn.addEventListener('click', () => finalize(false));
+  fontSel.addEventListener('change', () => {
+    ann.fontFamily = fontSel.value;
+    state.fontFamily = fontSel.value;
+    if (els.fontFamilySelect) els.fontFamilySelect.value = fontSel.value;
+    ta.style.fontFamily = getFontCss(ann.fontFamily);
+    ta.focus();
+  });
   smallerBtn.addEventListener('click', () => {
     ann.fontSizeRatio = Math.max(0.008, (ann.fontSizeRatio || 0.017) * 0.88);
     ta.style.fontSize = `${Math.max(10, ann.fontSizeRatio * state.pageHeightPx)}px`;
@@ -921,6 +964,8 @@ function syncStyleControlsFromSelection(ann) {
     els.colorInput.value = ann.color;
   }
   if (ann.type === 'text') {
+    state.fontFamily = ann.fontFamily || 'helvetica';
+    if (els.fontFamilySelect) els.fontFamilySelect.value = state.fontFamily;
     state.bold = Boolean(ann.bold);
     state.italic = Boolean(ann.italic);
     state.textBgWhite = Boolean(ann.bgColor && ann.bgColor !== 'transparent');
@@ -1488,6 +1533,7 @@ function applyStyleToSelected() {
     ann.color = state.color;
   }
   if (ann.type === 'text') {
+    ann.fontFamily = state.fontFamily;
     ann.fontSizeRatio = (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx);
     ann.bold = state.bold;
     ann.italic = state.italic;
@@ -1498,6 +1544,12 @@ function applyStyleToSelected() {
 }
 
 els.colorInput.addEventListener('input', () => { state.color = els.colorInput.value; applyStyleToSelected(); });
+if (els.fontFamilySelect) {
+  els.fontFamilySelect.addEventListener('change', () => {
+    state.fontFamily = els.fontFamilySelect.value;
+    applyStyleToSelected();
+  });
+}
 els.fontSizeSelect.addEventListener('change', () => { state.fontSize = Number(els.fontSizeSelect.value); applyStyleToSelected(); });
 els.boldBtn.addEventListener('click', () => { state.bold = !state.bold; els.boldBtn.classList.toggle('active', state.bold); applyStyleToSelected(); });
 els.italicBtn.addEventListener('click', () => { state.italic = !state.italic; els.italicBtn.classList.toggle('active', state.italic); applyStyleToSelected(); });

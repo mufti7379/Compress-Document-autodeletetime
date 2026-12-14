@@ -958,10 +958,26 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
     : Array.from({ length: totalSourcePages }, (_, i) => ({ sourcePage: i + 1, extraRotate: 0 }));
 
   const out = await PDFDocument.create();
-  const fontRegular = await out.embedFont(StandardFonts.Helvetica);
-  const fontBold = await out.embedFont(StandardFonts.HelveticaBold);
-  const fontItalic = await out.embedFont(StandardFonts.HelveticaOblique);
-  const fontBoldItalic = await out.embedFont(StandardFonts.HelveticaBoldOblique);
+  const fonts = {
+    helvetica: {
+      regular: await out.embedFont(StandardFonts.Helvetica),
+      bold: await out.embedFont(StandardFonts.HelveticaBold),
+      italic: await out.embedFont(StandardFonts.HelveticaOblique),
+      boldItalic: await out.embedFont(StandardFonts.HelveticaBoldOblique),
+    },
+    times: {
+      regular: await out.embedFont(StandardFonts.TimesRoman),
+      bold: await out.embedFont(StandardFonts.TimesRomanBold),
+      italic: await out.embedFont(StandardFonts.TimesRomanItalic),
+      boldItalic: await out.embedFont(StandardFonts.TimesRomanBoldItalic),
+    },
+    courier: {
+      regular: await out.embedFont(StandardFonts.Courier),
+      bold: await out.embedFont(StandardFonts.CourierBold),
+      italic: await out.embedFont(StandardFonts.CourierOblique),
+      boldItalic: await out.embedFont(StandardFonts.CourierBoldOblique),
+    },
+  };
 
   const builtPages = [];
   for (const spec of rawPages) {
@@ -1084,14 +1100,18 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
     } else if (ann.type === 'text') {
       const cleanText = sanitizePdfText(ann.text).trimEnd();
       if (!cleanText) continue;
+      const famKey = ['times', 'courier', 'helvetica'].includes(String(ann.fontFamily || '').toLowerCase())
+        ? String(ann.fontFamily).toLowerCase()
+        : 'helvetica';
+      const fam = fonts[famKey];
       const font =
         ann.bold && ann.italic
-          ? fontBoldItalic
+          ? fam.boldItalic
           : ann.bold
-          ? fontBold
+          ? fam.bold
           : ann.italic
-          ? fontItalic
-          : fontRegular;
+          ? fam.italic
+          : fam.regular;
       const fontSize = Math.max(
         6,
         Math.min(96, Number(ann.fontSizeRatio ? ann.fontSizeRatio * dispH : ann.fontSize || 14))

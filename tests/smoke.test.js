@@ -761,13 +761,13 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
         ],
         annotations: [
           { pageIndex: 0, type: 'whiteout', x: 0.1, y: 0.1, w: 0.3, h: 0.05, color: '#ffffff' },
-          { pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Teks Pengganti Pro', fontSizeRatio: 0.02, color: '#0f172a', bold: true, bgColor: '#ffffff' },
+          { pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Teks Pengganti Pro', fontFamily: 'times', fontSizeRatio: 0.02, color: '#0f172a', bold: true, bgColor: '#ffffff', bgW: 0.3, bgH: 0.05 },
           { pageIndex: 0, type: 'highlight', x: 0.1, y: 0.2, w: 0.4, h: 0.03, color: '#fde047', opacity: 0.36 },
           { pageIndex: 0, type: 'rect', x: 0.1, y: 0.3, w: 0.25, h: 0.1, color: '#4f46e5', lineWidth: 2 },
           { pageIndex: 0, type: 'line', x1: 0.1, y1: 0.45, x2: 0.6, y2: 0.45, color: '#dc2626', lineWidth: 2 },
           { pageIndex: 0, type: 'draw', points: [{ x: 0.1, y: 0.5 }, { x: 0.2, y: 0.55 }, { x: 0.3, y: 0.52 }], color: '#0f172a', lineWidth: 2 },
           { pageIndex: 0, type: 'signature', x: 0.6, y: 0.75, w: 0.24, h: 0.09, dataUrl: `data:image/png;base64,${sigPng.toString('base64')}` },
-          { pageIndex: 1, type: 'text', x: 0.2, y: 0.2, text: 'Catatan Halaman Rotasi', fontSizeRatio: 0.02, color: '#1d4ed8' },
+          { pageIndex: 1, type: 'text', x: 0.2, y: 0.2, text: 'Catatan Halaman Rotasi', fontFamily: 'courier', fontSizeRatio: 0.02, color: '#1d4ed8' },
         ],
       })
     );

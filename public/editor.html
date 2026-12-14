@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261214-2" />
+  <link rel="stylesheet" href="/editor.css?v=20261214-3" />
 </head>
 <body>
   <div class="ed-app">
@@ -104,6 +104,11 @@
             <label class="ed-mini-ctl" title="Warna teks / garis / stabilo">
               <input id="edColorInput" type="color" value="#0f172a" />
             </label>
+            <select id="edFontFamilySelect" class="ed-mini-select ed-font-select" title="Jenis huruf (Font)">
+              <option value="helvetica" selected>Helvetica / Arial</option>
+              <option value="times">Times New Roman</option>
+              <option value="courier">Courier New</option>
+            </select>
             <select id="edFontSizeSelect" class="ed-mini-select" title="Ukuran huruf / ketebalan">
               <option value="10">10 pt</option>
               <option value="12">12 pt</option>
@@ -292,6 +297,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261214-2"></script>
+  <script type="module" src="/editor.js?v=20261214-3"></script>
 </body>
 </html>

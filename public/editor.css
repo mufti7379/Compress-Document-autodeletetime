@@ -299,6 +299,10 @@ body {
   color: var(--ed-text);
 }
 
+.ed-font-select {
+  min-width: 118px;
+}
+
 .ed-mini-btn {
   height: 24px;
   padding: 0 8px;
@@ -694,6 +698,17 @@ body {
 
 .ed-float-bar button:hover {
   background: #475569;
+}
+
+.ed-float-bar select {
+  border: none;
+  background: #334155;
+  color: #fff;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .ed-float-bar .ed-float-ok {
