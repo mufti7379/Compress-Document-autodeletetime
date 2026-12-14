@@ -52,9 +52,9 @@ if (requestedDriver === 'r2') {
 }
 
 const r2DownloadMode =
-  (process.env.R2_DOWNLOAD_MODE || 'presigned').trim().toLowerCase() === 'proxy'
-    ? 'proxy'
-    : 'presigned';
+  (process.env.R2_DOWNLOAD_MODE || 'proxy').trim().toLowerCase() === 'presigned'
+    ? 'presigned'
+    : 'proxy';
 
 // Database config (MySQL 8.4 or automatic in-memory fallback for local dev/tests)
 const dbHost = cleanEnv(process.env.DB_HOST);

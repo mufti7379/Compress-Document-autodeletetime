@@ -338,11 +338,15 @@ function createStorage(cfg = config, deps = {}) {
       : 300;
     const expiresIn = Math.max(60, Math.min(900, remainingSec));
 
+    const safeAsciiName = String(fileEntry.outputName || 'download')
+      .replace(/["\\\r\n]/g, '')
+      .replace(/[^\x20-\x7E]/g, '_');
+
     const command = new sdk.GetObjectCommand({
       Bucket: cfg.r2.bucketName,
       Key: key,
       ResponseContentType: fileEntry.mimeType || 'application/octet-stream',
-      ResponseContentDisposition: buildContentDisposition(fileEntry.outputName),
+      ResponseContentDisposition: `attachment; filename="${safeAsciiName}"`,
     });
 
     const url = await signUrl(client, command, { expiresIn });

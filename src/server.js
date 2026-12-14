@@ -117,6 +117,7 @@ function createApp(options = {}) {
     storage: multer.memoryStorage(),
     limits: {
       fileSize: cfg.maxFileSizeBytes,
+      fieldSize: 25 * 1024 * 1024,
       files: cfg.maxBatchFiles,
     },
   });
@@ -558,6 +559,10 @@ function createApp(options = {}) {
 
       res.setHeader('Content-Type', fileEntry.mimeType || 'application/octet-stream');
       res.setHeader('Content-Disposition', storage.buildContentDisposition(fileEntry.outputName));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (Number.isFinite(fileEntry.size) && fileEntry.size > 0) {
+        res.setHeader('Content-Length', String(fileEntry.size));
+      }
       action.stream.on('error', () => {
         if (!res.headersSent) {
           res.status(500).json({ error: 'Gagal membaca file dari penyimpanan.' });
