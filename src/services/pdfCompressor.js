@@ -49,10 +49,49 @@ function getProfileFromOptions(options) {
   return { pdfSettings: '/ebook', dpi: 144, jpegQ: 65 };
 }
 
-async function runGhostscript(gsBin, inputPath, outputPath, profile) {
-  const args = [
+const MIN_SUPPORTED_PDF_VERSION = '1.7';
+
+function normalizePdfVersion(ver) {
+  return String(ver || '').trim() === '2.0' ? '2.0' : '1.7';
+}
+
+function readPdfVersion(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return null;
+  const head = buffer.subarray(0, 32).toString('latin1');
+  const m = head.match(/%PDF-(\d+\.\d+)/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Guarantee output PDF header is at least minVersion ("1.7" or "2.0").
+ * Replacing "1.4"/"1.5"/"1.6" with "1.7" or "2.0" keeps exact 3-byte length so xref offsets stay 100% intact.
+ */
+function ensureMinPdfVersion(buffer, minVersion = MIN_SUPPORTED_PDF_VERSION) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return buffer;
+  const target = normalizePdfVersion(minVersion);
+  const head = buffer.subarray(0, 32).toString('latin1');
+  const m = head.match(/%PDF-(\d+\.\d+)/);
+  if (!m) return buffer;
+
+  const currentNum = Number.parseFloat(m[1]);
+  const targetNum = Number.parseFloat(target);
+  if (!Number.isFinite(currentNum) || currentNum >= targetNum) return buffer;
+
+  // Same length (e.g. "1.5" -> "1.7" or "1.7" -> "2.0") preserves all PDF byte offsets & xref tables!
+  if (m[1].length === target.length) {
+    const out = Buffer.from(buffer);
+    const offset = head.indexOf('%PDF-') + 5;
+    out.write(target, offset, 'latin1');
+    return out;
+  }
+  return buffer;
+}
+
+async function runGhostscript(gsBin, inputPath, outputPath, profile, pdfVersion = '1.7') {
+  const compat = normalizePdfVersion(pdfVersion);
+  const buildArgs = (level) => [
     '-sDEVICE=pdfwrite',
-    '-dCompatibilityLevel=1.5',
+    `-dCompatibilityLevel=${level}`,
     `-dPDFSETTINGS=${profile.pdfSettings}`,
     '-dNOPAUSE',
     '-dQUIET',
@@ -79,12 +118,24 @@ async function runGhostscript(gsBin, inputPath, outputPath, profile) {
     inputPath,
   ];
 
-  await execFileAsync(gsBin, args, {
-    timeout: 120000,
-    maxBuffer: 10 * 1024 * 1024,
-  });
+  try {
+    await execFileAsync(gsBin, buildArgs(compat), {
+      timeout: 120000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+  } catch (err) {
+    if (compat === '2.0') {
+      await execFileAsync(gsBin, buildArgs('1.7'), {
+        timeout: 120000,
+        maxBuffer: 10 * 1024 * 1024,
+      });
+    } else {
+      throw err;
+    }
+  }
 
-  return fsp.readFile(outputPath);
+  const raw = await fsp.readFile(outputPath);
+  return ensureMinPdfVersion(raw, compat);
 }
 
 async function compressWithPdfLib(inputBuffer) {
@@ -120,6 +171,7 @@ async function getPageCountSafe(buffer) {
 
 async function compressPdf(inputBuffer, options = {}) {
   const targetSizeBytes = options.targetSizeKB ? Math.round(Number(options.targetSizeKB) * 1024) : null;
+  const pdfVersion = normalizePdfVersion(options.pdfVersion);
   const gsBin = await detectGhostscript();
   const pageCount = await getPageCountSafe(inputBuffer);
 
@@ -127,12 +179,13 @@ async function compressPdf(inputBuffer, options = {}) {
     // Fallback mode when Ghostscript isn't installed on local dev machine
     const fallback = await compressWithPdfLib(inputBuffer);
     const useOriginal = fallback.buffer.length >= inputBuffer.length;
-    const finalBuffer = useOriginal ? inputBuffer : fallback.buffer;
+    const finalBuffer = ensureMinPdfVersion(useOriginal ? inputBuffer : fallback.buffer, pdfVersion);
     return {
       buffer: finalBuffer,
       extension: '.pdf',
       mimeType: 'application/pdf',
       pageCount: fallback.pageCount || pageCount,
+      pdfVersion: readPdfVersion(finalBuffer) || pdfVersion,
       targetMet: targetSizeBytes ? finalBuffer.length <= targetSizeBytes : null,
       keptOriginal: useOriginal,
       engine: 'pdf-lib (fallback)',
@@ -148,7 +201,7 @@ async function compressPdf(inputBuffer, options = {}) {
     const primaryProfile = getProfileFromOptions(options);
     const attemptPath = (idx) => path.join(workDir, `out-${idx}-${crypto.randomBytes(4).toString('hex')}.pdf`);
 
-    let bestBuffer = await runGhostscript(gsBin, inputPath, attemptPath(0), primaryProfile);
+    let bestBuffer = await runGhostscript(gsBin, inputPath, attemptPath(0), primaryProfile, pdfVersion);
     let targetMet = targetSizeBytes ? bestBuffer.length <= targetSizeBytes : null;
 
     if (targetSizeBytes && bestBuffer.length > targetSizeBytes) {
@@ -160,7 +213,13 @@ async function compressPdf(inputBuffer, options = {}) {
       ].filter((p) => p.dpi < primaryProfile.dpi || p.jpegQ < primaryProfile.jpegQ);
 
       for (let i = 0; i < progressiveProfiles.length; i += 1) {
-        const candidate = await runGhostscript(gsBin, inputPath, attemptPath(i + 1), progressiveProfiles[i]);
+        const candidate = await runGhostscript(
+          gsBin,
+          inputPath,
+          attemptPath(i + 1),
+          progressiveProfiles[i],
+          pdfVersion
+        );
         if (candidate.length < bestBuffer.length) {
           bestBuffer = candidate;
         }
@@ -172,19 +231,23 @@ async function compressPdf(inputBuffer, options = {}) {
     }
 
     let keptOriginal = false;
-    if (bestBuffer.length >= inputBuffer.length) {
+    const origVer = Number.parseFloat(readPdfVersion(inputBuffer) || '0');
+    const reqVer = Number.parseFloat(pdfVersion);
+    if (bestBuffer.length >= inputBuffer.length && origVer >= reqVer) {
       keptOriginal = true;
       bestBuffer = inputBuffer;
       if (targetSizeBytes) {
         targetMet = inputBuffer.length <= targetSizeBytes;
       }
     }
+    bestBuffer = ensureMinPdfVersion(bestBuffer, pdfVersion);
 
     return {
       buffer: bestBuffer,
       extension: '.pdf',
       mimeType: 'application/pdf',
       pageCount,
+      pdfVersion: readPdfVersion(bestBuffer) || pdfVersion,
       targetMet,
       keptOriginal,
       engine: 'ghostscript',
@@ -196,5 +259,7 @@ async function compressPdf(inputBuffer, options = {}) {
 
 module.exports = {
   detectGhostscript,
+  readPdfVersion,
+  ensureMinPdfVersion,
   compressPdf,
 };

@@ -10,6 +10,7 @@ const { createStorage } = require('../src/services/storage');
 const { createMemoryDb } = require('../src/db');
 const authService = require('../src/services/auth');
 const { createMidtransService } = require('../src/services/midtrans');
+const { readPdfVersion, ensureMinPdfVersion } = require('../src/services/pdfCompressor');
 const {
   createAiDocumentService,
   cleanAndPreprocessPages,
@@ -215,21 +216,31 @@ async function testLocalMode(imgBuf, pdfBuf) {
     assert.strictEqual(health.storage.driver, 'local');
     console.log('✓ [Lokal] Health & homepage OK');
 
+    const oldPdf14 = Buffer.from(pdfBuf.toString('latin1').replace('%PDF-1.7', '%PDF-1.4'), 'latin1');
+    assert.strictEqual(readPdfVersion(ensureMinPdfVersion(oldPdf14, '1.7')), '1.7');
+    assert.strictEqual(readPdfVersion(ensureMinPdfVersion(oldPdf14, '2.0')), '2.0');
+
     const form1 = new FormData();
     form1.append('files', new Blob([imgBuf], { type: 'image/png' }), 'foto-uji.png');
-    form1.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'dokumen-uji.pdf');
+    form1.append('files', new Blob([oldPdf14], { type: 'application/pdf' }), 'dokumen-uji.pdf');
     form1.append('preset', 'balanced');
     form1.append('imageFormat', 'webp');
     form1.append('maxWidth', '800');
     form1.append('maxHeight', '800');
+    form1.append('pdfVersion', '2.0');
 
     const comp1Res = await fetch(`${baseUrl}/api/compress`, { method: 'POST', body: form1 });
     assert.strictEqual(comp1Res.status, 200);
     const comp1 = await comp1Res.json();
     assert.strictEqual(comp1.summary.succeeded, 2);
     const imgItem = comp1.files.find((f) => f.type === 'image');
+    const pdfItem = comp1.files.find((f) => f.type === 'pdf');
     assert.ok(imgItem && imgItem.outputName.endsWith('.webp'));
     assert.ok(imgItem.dimensions.width <= 800);
+    assert.strictEqual(pdfItem.pdfVersion, '2.0', 'Output PDF harus mendukung PDF 2.0 (>= 1.7)');
+    const dlPdf1Res = await fetch(`${baseUrl}${pdfItem.downloadUrl}?stream=1`);
+    assert.strictEqual(dlPdf1Res.status, 200);
+    assert.strictEqual(readPdfVersion(Buffer.from(await dlPdf1Res.arrayBuffer())), '2.0');
 
     const dlZipRes = await fetch(`${baseUrl}${comp1.zipDownloadUrl}`);
     assert.strictEqual(dlZipRes.status, 200);

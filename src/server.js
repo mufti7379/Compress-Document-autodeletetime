@@ -284,6 +284,7 @@ function createApp(options = {}) {
           maxWidth: parseOptionalPositiveNumber(req.body.maxWidth),
           maxHeight: parseOptionalPositiveNumber(req.body.maxHeight),
           stripMetadata: req.body.stripMetadata !== 'false',
+          pdfVersion: req.body.pdfVersion === '2.0' ? '2.0' : '1.7',
         };
 
         const job = await storage.createJob();
@@ -367,6 +368,7 @@ function createApp(options = {}) {
                     }
                   : null,
               pageCount: kind === 'pdf' ? compressed.pageCount : null,
+              pdfVersion: kind === 'pdf' ? compressed.pdfVersion || '1.7' : null,
               downloadUrl: `/api/download/${job.jobId}/${fileId}`,
             });
           } catch (err) {

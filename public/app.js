@@ -49,6 +49,7 @@
     maxWidth: document.getElementById('maxWidth'),
     maxHeight: document.getElementById('maxHeight'),
     stripMetadata: document.getElementById('stripMetadata'),
+    pdfVersionSelect: document.getElementById('pdfVersionSelect'),
     compressBtn: document.getElementById('compressBtn'),
   };
 
@@ -238,6 +239,9 @@
     if (els.maxWidth.value) formData.append('maxWidth', els.maxWidth.value);
     if (els.maxHeight.value) formData.append('maxHeight', els.maxHeight.value);
     formData.append('stripMetadata', els.stripMetadata.checked ? 'true' : 'false');
+    if (els.pdfVersionSelect) {
+      formData.append('pdfVersion', els.pdfVersionSelect.value || '1.7');
+    }
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/compress');
@@ -357,7 +361,7 @@
 
         if (file.pageCount) {
           const pgSpan = document.createElement('span');
-          pgSpan.textContent = `${file.pageCount} hal.`;
+          pgSpan.textContent = `${file.pageCount} hal.${file.pdfVersion ? ` · PDF ${file.pdfVersion}` : ''}`;
           meta.append(pgSpan);
         }
 
@@ -385,7 +389,7 @@
 
       if (!file.error && file.downloadUrl) {
         const dlBtn = document.createElement('a');
-        dlBtn.href = file.downloadUrl;
+        dlBtn.href = `${file.downloadUrl}${file.downloadUrl.includes('?') ? '&' : '?'}stream=1`;
         dlBtn.className = 'btn btn-secondary btn-sm';
         dlBtn.setAttribute('download', file.outputName || '');
         dlBtn.textContent = 'Unduh';

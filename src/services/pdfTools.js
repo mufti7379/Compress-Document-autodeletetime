@@ -7,6 +7,7 @@ const { promisify } = require('util');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const googleFonts = require('./googleFonts');
+const { ensureMinPdfVersion } = require('./pdfCompressor');
 
 let fontkit = null;
 try {
@@ -522,6 +523,7 @@ async function protectPdf(buffer, options = {}) {
 
   try {
     const args = [
+      '--min-version=1.7',
       '--encrypt',
       userPassword,
       ownerPassword,
@@ -534,7 +536,7 @@ async function protectPdf(buffer, options = {}) {
       outputPath,
     ];
     await execFileAsync(engines.bins.qpdf, args, { timeout: 60000 });
-    const outBuf = await fsp.readFile(outputPath);
+    const outBuf = ensureMinPdfVersion(await fsp.readFile(outputPath), '1.7');
     return { buffer: outBuf, engine: 'qpdf' };
   } finally {
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -560,9 +562,9 @@ async function unlockPdf(buffer, password = '') {
     if (password) {
       args.push(`--password=${password}`);
     }
-    args.push('--decrypt', '--', inputPath, outputPath);
+    args.push('--min-version=1.7', '--decrypt', '--', inputPath, outputPath);
     await execFileAsync(engines.bins.qpdf, args, { timeout: 60000 });
-    const outBuf = await fsp.readFile(outputPath);
+    const outBuf = ensureMinPdfVersion(await fsp.readFile(outputPath), '1.7');
     let pageCount = null;
     try {
       const doc = await PDFDocument.load(outBuf);
@@ -673,7 +675,7 @@ async function officeToPdf(buffer, originalName) {
       throw new Error('LibreOffice gagal menghasilkan file PDF.');
     }
 
-    const pdfBuf = await fsp.readFile(path.join(outDir, outFiles[0]));
+    const pdfBuf = ensureMinPdfVersion(await fsp.readFile(path.join(outDir, outFiles[0])), '1.7');
     let pageCount = null;
     try {
       const doc = await PDFDocument.load(pdfBuf, { ignoreEncryption: true });
