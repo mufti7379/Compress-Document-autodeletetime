@@ -6,6 +6,7 @@ tmp
 uploads
 output
 tests
-deploy
+deploy/*
+!deploy/fonts-ms-compat.conf
 README.md
 *.log

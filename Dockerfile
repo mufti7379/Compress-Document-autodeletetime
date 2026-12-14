@@ -6,7 +6,10 @@ FROM node:22-bookworm-slim
 # - qpdf              : enkripsi AES-256 (Protect) & dekripsi (Unlock) PDF
 # - libreoffice-nogui : konversi Office <-> PDF (DOCX/XLSX/PPTX -> PDF & PDF -> DOCX)
 # - tesseract-ocr (+ind/eng) : OCR dokumen scan (Bahasa Indonesia & Inggris)
-# - fonts-liberation & fonts-dejavu-core : font standar agar dokumen Office rapi
+# - Font metrik-kompatibel Microsoft Office:
+#     fonts-crosextra-carlito (Calibri/Aptos), fonts-crosextra-caladea (Cambria),
+#     fonts-liberation + fonts-liberation2 (Arial/Times New Roman/Courier New),
+#     fonts-opensymbol (bullet & simbol Word), fonts-noto-core, fonts-urw-base35, fonts-roboto
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        ghostscript \
@@ -16,10 +19,22 @@ RUN apt-get update \
        tesseract-ocr \
        tesseract-ocr-ind \
        tesseract-ocr-eng \
+       fontconfig \
        fonts-liberation \
+       fonts-liberation2 \
+       fonts-crosextra-carlito \
+       fonts-crosextra-caladea \
+       fonts-opensymbol \
+       fonts-noto-core \
        fonts-dejavu-core \
+       fonts-urw-base35 \
+       fonts-roboto \
        ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+# Pasang peta substitusi font 1:1 metrik Microsoft Office agar tata letak DOCX/XLSX/PPTX tidak berantakan
+COPY deploy/fonts-ms-compat.conf /etc/fonts/local.conf
+RUN fc-cache -f -v
 
 WORKDIR /app
 
@@ -39,6 +54,8 @@ USER node
 
 ENV NODE_ENV=production
 ENV PORT=3000
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
 
 EXPOSE 3000
 

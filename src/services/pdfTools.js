@@ -612,26 +612,63 @@ async function officeToPdf(buffer, originalName) {
 
   try {
     const profileUrl = `file://${profileDir.replace(/\\/g, '/')}`;
-    const args = [
-      `--headless`,
-      `--nologo`,
-      `--nofirststartwizard`,
-      `--norestore`,
-      `-env:UserInstallation=${profileUrl}`,
-      `--convert-to`,
-      `pdf`,
-      `--outdir`,
-      outDir,
-      inputPath,
-    ];
+    const filterName = ['.xls', '.xlsx', '.ods', '.csv'].includes(ext)
+      ? 'calc_pdf_Export'
+      : ['.ppt', '.pptx', '.odp'].includes(ext)
+      ? 'impress_pdf_Export'
+      : 'writer_pdf_Export';
 
-    await execFileAsync(engines.bins.libreoffice, args, {
-      timeout: 180000,
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, HOME: workDir },
+    // Explicit PDF export filter options: embed standard fonts & preserve crisp layout/images
+    const filterOpts = JSON.stringify({
+      EmbedStandardFonts: { type: 'boolean', value: 'true' },
+      UseLosslessCompression: { type: 'boolean', value: 'false' },
+      Quality: { type: 'long', value: '92' },
+      ReduceImageResolution: { type: 'boolean', value: 'false' },
     });
 
-    const outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.pdf'));
+    const baseArgs = [
+      '--headless',
+      '--nologo',
+      '--nofirststartwizard',
+      '--norestore',
+      `-env:UserInstallation=${profileUrl}`,
+    ];
+    const execOpts = {
+      timeout: 180000,
+      maxBuffer: 10 * 1024 * 1024,
+      env: {
+        ...process.env,
+        HOME: workDir,
+        LANG: process.env.LANG || 'C.UTF-8',
+        LC_ALL: process.env.LC_ALL || 'C.UTF-8',
+        SAL_USE_VCLPLUGIN: 'svp',
+      },
+    };
+
+    try {
+      await execFileAsync(
+        engines.bins.libreoffice,
+        [...baseArgs, '--convert-to', `pdf:${filterName}:${filterOpts}`, '--outdir', outDir, inputPath],
+        execOpts
+      );
+    } catch {
+      // Fallback for older LibreOffice builds that do not support JSON filter parameters
+      await execFileAsync(
+        engines.bins.libreoffice,
+        [...baseArgs, '--convert-to', `pdf:${filterName}`, '--outdir', outDir, inputPath],
+        execOpts
+      );
+    }
+
+    let outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.pdf'));
+    if (outFiles.length === 0) {
+      await execFileAsync(
+        engines.bins.libreoffice,
+        [...baseArgs, '--convert-to', 'pdf', '--outdir', outDir, inputPath],
+        execOpts
+      );
+      outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.pdf'));
+    }
     if (outFiles.length === 0) {
       throw new Error('LibreOffice gagal menghasilkan file PDF.');
     }
@@ -826,7 +863,13 @@ async function pdfToWord(buffer) {
     await execFileAsync(engines.bins.libreoffice, args, {
       timeout: 180000,
       maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, HOME: workDir },
+      env: {
+        ...process.env,
+        HOME: workDir,
+        LANG: process.env.LANG || 'C.UTF-8',
+        LC_ALL: process.env.LC_ALL || 'C.UTF-8',
+        SAL_USE_VCLPLUGIN: 'svp',
+      },
     });
 
     const outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.docx'));
