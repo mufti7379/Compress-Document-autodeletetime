@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Studio Pro — Suite PDF &amp; Kompresi Dokumen</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css?v=20261214-15" />
+  <link rel="stylesheet" href="/styles.css?v=20261214-16" />
 </head>
 <body>
   <div class="app-shell">
@@ -997,16 +997,44 @@
 
         <div class="field-group">
           <label class="field-label">Mode Penghapusan</label>
-          <div class="preset-grid">
+          <div class="preset-grid preset-grid-3">
             <button type="button" class="preset-btn bg-engine-btn active" data-bg-engine="ai">
               <strong>✨ AI Canva</strong>
-              <span>Foto orang &amp; produk</span>
+              <span>Foto &amp; produk</span>
+            </button>
+            <button type="button" class="preset-btn bg-engine-btn" data-bg-engine="signature">
+              <strong>✒️ TTD / Stempel</strong>
+              <span>Bersih tanpa buram</span>
             </button>
             <button type="button" class="preset-btn bg-engine-btn" data-bg-engine="fast">
-              <strong>⚡ Cepat Polos</strong>
-              <span>Logo &amp; latar solid</span>
+              <strong>⚡ Logo Polos</strong>
+              <span>Latar warna solid</span>
             </button>
           </div>
+        </div>
+
+        <div id="bgSignatureOpts" class="field-group hidden">
+          <div class="slider-header">
+            <label for="bgSigThresholdSlider" class="field-label mb-0">Bersihkan Kertas / Bayangan</label>
+            <strong id="bgSigThresholdVal">36</strong>
+          </div>
+          <input id="bgSigThresholdSlider" type="range" min="12" max="95" value="36" />
+          <p class="field-help">Geser ke kanan jika masih ada bayangan kertas buram; geser ke kiri jika tinta tipis ikut pudar.</p>
+
+          <div class="field-group mt-12">
+            <label for="bgSigInkSelect" class="field-label">Warna Tinta Hasil</label>
+            <select id="bgSigInkSelect" class="select-input">
+              <option value="original" selected>Warna Tinta Asli (Bebas Halo Putih)</option>
+              <option value="#0f172a">Hitam Pekat (Rekomendasi TTD Resmi)</option>
+              <option value="#1d4ed8">Biru Tinta Pulpen</option>
+              <option value="#b91c1c">Merah Stempel</option>
+            </select>
+          </div>
+
+          <label class="checkbox-row mt-8">
+            <input id="bgSigAutoCrop" type="checkbox" checked />
+            <span>Potong otomatis pinggiran kertas kosong (Auto-Crop)</span>
+          </label>
         </div>
 
         <div id="bgToleranceWrap" class="field-group hidden">
@@ -1117,6 +1145,6 @@
   <script src="/saas.js?v=20261214-10"></script>
   <script src="/app.js?v=20261214-10"></script>
   <script src="/pdf-studio.js?v=20261214-16"></script>
-  <script type="module" src="/bg-remover.js?v=20261214-1"></script>
+  <script type="module" src="/bg-remover.js?v=20261214-2"></script>
 </body>
 </html>

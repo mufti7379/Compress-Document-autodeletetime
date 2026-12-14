@@ -4,8 +4,11 @@ const state = {
   originalImg: null,
   cutoutCanvas: null, // Full-resolution transparent cutout
   backdropImg: null,
-  engine: 'ai', // 'ai' | 'fast'
+  engine: 'ai', // 'ai' | 'signature' | 'fast'
   tolerance: 32,
+  sigThreshold: 36,
+  sigInkColor: 'original',
+  sigAutoCrop: true,
   bgFill: 'transparent', // 'transparent' | '#hex' | 'image'
   compareActive: true,
   comparePct: 50,
@@ -44,6 +47,11 @@ const els = {
   saveNote: document.getElementById('bgSaveNote'),
 
   engineBtns: document.querySelectorAll('.bg-engine-btn'),
+  signatureOpts: document.getElementById('bgSignatureOpts'),
+  sigThresholdSlider: document.getElementById('bgSigThresholdSlider'),
+  sigThresholdVal: document.getElementById('bgSigThresholdVal'),
+  sigInkSelect: document.getElementById('bgSigInkSelect'),
+  sigAutoCrop: document.getElementById('bgSigAutoCrop'),
   toleranceWrap: document.getElementById('bgToleranceWrap'),
   toleranceSlider: document.getElementById('bgToleranceSlider'),
   toleranceVal: document.getElementById('bgToleranceVal'),
@@ -85,6 +93,182 @@ function loadImageFromUrl(url) {
   });
 }
 
+function getRunButtonLabel(reprocess = false) {
+  if (state.engine === 'signature') {
+    return reprocess ? '✒️ Proses Ulang TTD / Stempel' : '✒️ Bersihkan TTD / Stempel';
+  }
+  if (state.engine === 'fast') {
+    return reprocess ? '⚡ Proses Ulang (Logo Polos)' : '⚡ Hapus Background Polos';
+  }
+  return reprocess ? '✂️ Proses Ulang (AI Canva)' : '✂️ Hapus Background (AI Canva)';
+}
+
+function parseHexToRgb(hex) {
+  const clean = String(hex || '').replace(/^#/, '');
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return [15, 23, 42];
+}
+
+/**
+ * Dedicated Signature & Stamp Paper Cleaner:
+ * 1) Estimates local paper brightness (removes uneven phone shadows & gray gradients)
+ * 2) Extracts ink strokes cleanly including inside closed loops (a, o, e, g)
+ * 3) Decontaminates white paper halo ("buram putih") on anti-aliased edge pixels
+ * 4) Optionally boosts ink to crisp jet-black / blue / red & auto-crops empty margins
+ */
+function removeSignaturePaperBackground(img, { threshold = 36, inkColor = 'original', autoCrop = true } = {}) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+  srcCtx.drawImage(img, 0, 0);
+  const imgData = srcCtx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  // Step 1: Build smooth local paper-brightness map (downscale -> upscale) to neutralize shadows
+  const gridW = Math.max(16, Math.min(48, Math.round(w / 24)));
+  const gridH = Math.max(16, Math.min(48, Math.round(h / 24)));
+  const small = document.createElement('canvas');
+  small.width = gridW;
+  small.height = gridH;
+  const sCtx = small.getContext('2d', { willReadFrequently: true });
+  sCtx.drawImage(img, 0, 0, gridW, gridH);
+
+  // Dilate local max brightness (3x3 max filter on small grid) so ink strokes don't darken the paper estimate
+  const sData = sCtx.getImageData(0, 0, gridW, gridH);
+  const sd = sData.data;
+  const dilated = new Uint8ClampedArray(sd.length);
+  for (let y = 0; y < gridH; y += 1) {
+    for (let x = 0; x < gridW; x += 1) {
+      let maxR = 0;
+      let maxG = 0;
+      let maxB = 0;
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const ny = Math.max(0, Math.min(gridH - 1, y + dy));
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const nx = Math.max(0, Math.min(gridW - 1, x + dx));
+          const idx = (ny * gridW + nx) * 4;
+          if (sd[idx] > maxR) maxR = sd[idx];
+          if (sd[idx + 1] > maxG) maxG = sd[idx + 1];
+          if (sd[idx + 2] > maxB) maxB = sd[idx + 2];
+        }
+      }
+      const oIdx = (y * gridW + x) * 4;
+      dilated[oIdx] = Math.max(125, maxR);
+      dilated[oIdx + 1] = Math.max(125, maxG);
+      dilated[oIdx + 2] = Math.max(125, maxB);
+      dilated[oIdx + 3] = 255;
+    }
+  }
+  sData.data.set(dilated);
+  sCtx.putImageData(sData, 0, 0);
+
+  const bgMapCanvas = document.createElement('canvas');
+  bgMapCanvas.width = w;
+  bgMapCanvas.height = h;
+  const bgCtx = bgMapCanvas.getContext('2d', { willReadFrequently: true });
+  bgCtx.imageSmoothingEnabled = true;
+  bgCtx.imageSmoothingQuality = 'high';
+  bgCtx.drawImage(small, 0, 0, w, h);
+  const bgD = bgCtx.getImageData(0, 0, w, h).data;
+
+  // Step 2: Threshold + anti-aliased alpha + white-fringe color decontamination
+  const softSpan = 34;
+  const solidInkRgb = inkColor !== 'original' ? parseHexToRgb(inkColor) : null;
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      const origA = d[i + 3];
+
+      if (origA < 10) {
+        d[i + 3] = 0;
+        continue;
+      }
+
+      const pr = bgD[i];
+      const pg = bgD[i + 1];
+      const pb = bgD[i + 2];
+
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const paperLum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
+      const darkness = Math.max(0, paperLum - lum);
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      const inkScore = Math.max(darkness, chroma * 0.88);
+
+      if (inkScore <= threshold) {
+        d[i + 3] = 0;
+        continue;
+      }
+
+      let alphaF = (inkScore - threshold) / softSpan;
+      if (alphaF > 1) alphaF = 1;
+      // Slightly crisp curve to eliminate foggy gray fringes
+      alphaF = Math.pow(alphaF, 0.85);
+      const newA = Math.round(alphaF * (origA / 255) * 255);
+
+      if (newA < 8) {
+        d[i + 3] = 0;
+        continue;
+      }
+
+      if (solidInkRgb) {
+        d[i] = solidInkRgb[0];
+        d[i + 1] = solidInkRgb[1];
+        d[i + 2] = solidInkRgb[2];
+      } else {
+        // Color decontamination: unmix white/gray paper out of anti-aliased edge pixels!
+        const denom = Math.max(0.28, alphaF);
+        d[i] = Math.max(0, Math.min(255, Math.round((r - (1 - alphaF) * pr) / denom)));
+        d[i + 1] = Math.max(0, Math.min(255, Math.round((g - (1 - alphaF) * pg) / denom)));
+        d[i + 2] = Math.max(0, Math.min(255, Math.round((b - (1 - alphaF) * pb) / denom)));
+      }
+      d[i + 3] = newA;
+
+      if (newA >= 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  srcCtx.putImageData(imgData, 0, 0);
+
+  if (autoCrop && maxX > minX && maxY > minY) {
+    const pad = Math.max(12, Math.round(Math.min(w, h) * 0.025));
+    const cx = Math.max(0, minX - pad);
+    const cy = Math.max(0, minY - pad);
+    const cw = Math.min(w - cx, maxX - minX + 1 + pad * 2);
+    const ch = Math.min(h - cy, maxY - minY + 1 + pad * 2);
+    const cropped = document.createElement('canvas');
+    cropped.width = cw;
+    cropped.height = ch;
+    cropped.getContext('2d').drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+    return cropped;
+  }
+
+  return srcCanvas;
+}
+
 async function handleSelectPhoto(file) {
   clearAlert();
   if (!file || !file.type.startsWith('image/')) {
@@ -109,8 +293,7 @@ async function handleSelectPhoto(file) {
     els.previewWrap.classList.remove('hidden');
     els.resultWrap.classList.add('hidden');
     els.runBtn.disabled = false;
-    els.runBtn.textContent =
-      state.engine === 'ai' ? '✂️ Hapus Background (AI Canva)' : '⚡ Hapus Background Polos';
+    els.runBtn.textContent = getRunButtonLabel(false);
   } catch (err) {
     showAlert(err.message || 'Gagal membaca gambar.');
   }
@@ -309,7 +492,17 @@ async function runRemoval() {
   els.progressBar.style.width = '10%';
 
   try {
-    if (state.engine === 'fast') {
+    if (state.engine === 'signature') {
+      els.progressTitle.textContent = 'Membersihkan kertas & bayangan pada TTD / Stempel...';
+      els.progressSub.textContent = 'Menghilangkan buram putih & menjaga ketajaman tinta secara instan.';
+      els.progressBar.style.width = '75%';
+      await new Promise((r) => setTimeout(r, 25));
+      state.cutoutCanvas = removeSignaturePaperBackground(state.originalImg, {
+        threshold: state.sigThreshold,
+        inkColor: state.sigInkColor,
+        autoCrop: state.sigAutoCrop,
+      });
+    } else if (state.engine === 'fast') {
       els.progressTitle.textContent = 'Menghapus latar belakang polos...';
       els.progressSub.textContent = 'Mode cepat tanpa unduh model.';
       els.progressBar.style.width = '65%';
@@ -330,6 +523,11 @@ async function runRemoval() {
     els.previewWrap.classList.add('hidden');
     els.resultWrap.classList.remove('hidden');
     els.saveNote.textContent = '';
+    // Disable split compare when auto-cropped signature has different dimensions than original
+    if (state.engine === 'signature' && state.sigAutoCrop) {
+      state.compareActive = false;
+      els.toggleCompareBtn.textContent = 'Mode Perbandingan: Mati';
+    }
     updateCompareSlider(50);
   } catch (err) {
     console.error(err);
@@ -341,8 +539,7 @@ async function runRemoval() {
     els.progress.classList.add('hidden');
     els.progressBar.style.width = '0%';
     els.runBtn.disabled = false;
-    els.runBtn.textContent =
-      state.engine === 'ai' ? '✂️ Proses Ulang (AI Canva)' : '⚡ Proses Ulang (Cepat Polos)';
+    els.runBtn.textContent = getRunButtonLabel(true);
   }
 }
 
@@ -436,12 +633,46 @@ function initBgRemover() {
       btn.classList.add('active');
       state.engine = btn.dataset.bgEngine;
       els.toleranceWrap.classList.toggle('hidden', state.engine !== 'fast');
+      if (els.signatureOpts) {
+        els.signatureOpts.classList.toggle('hidden', state.engine !== 'signature');
+      }
       if (state.file && !state.busy) {
-        els.runBtn.textContent =
-          state.engine === 'ai' ? '✂️ Hapus Background (AI Canva)' : '⚡ Hapus Background Polos';
+        els.runBtn.textContent = getRunButtonLabel(Boolean(state.cutoutCanvas));
       }
     });
   });
+
+  const liveRefreshSignature = () => {
+    if (state.engine === 'signature' && state.originalImg && state.cutoutCanvas) {
+      state.cutoutCanvas = removeSignaturePaperBackground(state.originalImg, {
+        threshold: state.sigThreshold,
+        inkColor: state.sigInkColor,
+        autoCrop: state.sigAutoCrop,
+      });
+      renderComposite();
+      els.dimBadge.textContent = `${state.cutoutCanvas.width}×${state.cutoutCanvas.height} px`;
+    }
+  };
+
+  if (els.sigThresholdSlider) {
+    els.sigThresholdSlider.addEventListener('input', () => {
+      state.sigThreshold = Number(els.sigThresholdSlider.value);
+      els.sigThresholdVal.textContent = String(state.sigThreshold);
+      liveRefreshSignature();
+    });
+  }
+  if (els.sigInkSelect) {
+    els.sigInkSelect.addEventListener('change', () => {
+      state.sigInkColor = els.sigInkSelect.value;
+      liveRefreshSignature();
+    });
+  }
+  if (els.sigAutoCrop) {
+    els.sigAutoCrop.addEventListener('change', () => {
+      state.sigAutoCrop = Boolean(els.sigAutoCrop.checked);
+      liveRefreshSignature();
+    });
+  }
 
   els.toleranceSlider.addEventListener('input', () => {
     state.tolerance = Number(els.toleranceSlider.value);

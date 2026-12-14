@@ -2263,6 +2263,22 @@ input[type="range"] {
   cursor: pointer;
 }
 
+.preset-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.preset-grid-3 .preset-btn {
+  padding: 8px 6px;
+}
+
+.preset-grid-3 .preset-btn strong {
+  font-size: 0.76rem;
+}
+
+.preset-grid-3 .preset-btn span {
+  font-size: 0.68rem;
+}
+
 @media (max-width: 920px) {
   .workspace {
     grid-template-columns: 1fr;
