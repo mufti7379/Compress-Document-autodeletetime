@@ -494,14 +494,14 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
       });
     }
 
-    // Group horizontal spans that sit on the same line and close together into editable phrases
-    rawItems.sort((a, b) => Math.round(a.baseline / 4) - Math.round(b.baseline / 4) || a.x - b.x);
+    // Group horizontal spans on the same baseline WITHOUT bleeding across table column gaps
+    rawItems.sort((a, b) => Math.round(a.baseline / 3) - Math.round(b.baseline / 3) || a.x - b.x);
     const merged = [];
     for (const it of rawItems) {
       const prev = merged[merged.length - 1];
-      const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(4, prev.fontH * 0.35);
+      const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(3, prev.fontH * 0.28);
       const gap = prev ? it.x - (prev.x + prev.w) : 999;
-      if (sameLine && gap >= -6 && gap <= Math.max(18, prev.fontH * 1.6)) {
+      if (sameLine && gap >= -4 && gap <= Math.max(8, prev.fontH * 0.75)) {
         prev.text += (gap > prev.fontH * 0.18 && !prev.text.endsWith(' ') && !it.text.startsWith(' ') ? ' ' : '') + it.text;
         const right = Math.max(prev.x + prev.w, it.x + it.w);
         prev.x = Math.min(prev.x, it.x);
@@ -534,8 +534,22 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
       div.addEventListener('click', (e) => {
         if (state.activeTool !== 'edit-text') return;
         e.stopPropagation();
+        commitActiveTextEditor();
         const pageId = state.pages[state.currentPageIdx]?.id;
         if (!pageId) return;
+
+        // Reuse existing text annotation if user already edited this exact text block
+        const existing = state.annotations.find(
+          (a) =>
+            a.pageId === pageId &&
+            a.type === 'text' &&
+            Math.abs(a.x - nx) < 0.015 &&
+            Math.abs(a.y - ny) < 0.015
+        );
+        if (existing) {
+          openFloatingTextEditor(existing, { isNew: false });
+          return;
+        }
 
         // Create a white-backed replacement text annotation right on top of the original PDF text!
         const ann = {
@@ -670,11 +684,13 @@ function renderAnnotations() {
       const bh = Math.max(0.02, Math.max(...ys) - by);
       const hit = document.createElement('div');
       hit.className = `ed-ann ${state.selectedId === ann.id ? 'selected' : ''}`;
+      hit.dataset.annId = ann.id;
       hit.style.left = `${bx * 100}%`;
       hit.style.top = `${by * 100}%`;
       hit.style.width = `${bw * 100}%`;
       hit.style.height = `${bh * 100}%`;
-      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit, false));
+      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit));
+      if (state.selectedId === ann.id) attachSelectionChrome(hit, ann);
       els.overlayLayer.appendChild(hit);
       continue;
     }
@@ -696,11 +712,13 @@ function renderAnnotations() {
       const bh = Math.max(0.02, Math.abs(ann.y2 - ann.y1));
       const hit = document.createElement('div');
       hit.className = `ed-ann ${state.selectedId === ann.id ? 'selected' : ''}`;
+      hit.dataset.annId = ann.id;
       hit.style.left = `${bx * 100}%`;
       hit.style.top = `${by * 100}%`;
       hit.style.width = `${bw * 100}%`;
       hit.style.height = `${bh * 100}%`;
-      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit, false));
+      hit.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, hit));
+      if (state.selectedId === ann.id) attachSelectionChrome(hit, ann);
       els.overlayLayer.appendChild(hit);
       continue;
     }
@@ -765,13 +783,11 @@ function renderAnnotations() {
       });
     }
 
-    el.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, el, ann.type !== 'text'));
+    el.dataset.annId = ann.id;
+    el.addEventListener('mousedown', (e) => onAnnMouseDown(e, ann, el));
 
-    if (state.selectedId === ann.id && ['whiteout', 'highlight', 'rect', 'image', 'signature'].includes(ann.type)) {
-      const handle = document.createElement('div');
-      handle.className = 'ed-resize-handle';
-      handle.addEventListener('mousedown', (e) => startResizeAnn(e, ann));
-      el.appendChild(handle);
+    if (state.selectedId === ann.id) {
+      attachSelectionChrome(el, ann);
     }
 
     els.overlayLayer.appendChild(el);
@@ -781,6 +797,50 @@ function renderAnnotations() {
   if (state.editingAnnId) {
     const activeAnn = list.find((a) => a.id === state.editingAnnId);
     if (activeAnn) mountFloatingTextEditorDom(activeAnn);
+  }
+}
+
+function attachSelectionChrome(el, ann) {
+  // Quick action bar on top of selected element
+  const actions = document.createElement('div');
+  actions.className = 'ed-sel-actions';
+  actions.addEventListener('mousedown', (e) => e.stopPropagation());
+
+  if (ann.type === 'text') {
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.textContent = '✎ Edit';
+    editBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openFloatingTextEditor(ann, { isNew: false });
+    });
+    actions.appendChild(editBtn);
+  }
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'sel-del';
+  delBtn.textContent = '🗑';
+  delBtn.title = 'Hapus elemen';
+  delBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.annotations = state.annotations.filter((a) => a.id !== ann.id);
+    if (state.selectedId === ann.id) state.selectedId = null;
+    pushHistory();
+    renderAnnotations();
+    syncUiState();
+  });
+  actions.appendChild(delBtn);
+  el.appendChild(actions);
+
+  // 4-corner resize handles for boxed elements
+  if (['whiteout', 'highlight', 'rect', 'image', 'signature'].includes(ann.type)) {
+    for (const corner of ['nw', 'ne', 'sw', 'se']) {
+      const handle = document.createElement('div');
+      handle.className = `ed-resize-handle h-${corner}`;
+      handle.addEventListener('mousedown', (e) => startResizeAnn(e, ann, el, corner));
+      el.appendChild(handle);
+    }
   }
 }
 
@@ -971,74 +1031,151 @@ function mountFloatingTextEditorDom(ann) {
   els.overlayLayer.appendChild(wrap);
 }
 
-function onAnnMouseDown(e, ann, el, resizable) {
-  if (state.activeTool !== 'select' && state.activeTool !== 'text') return;
-  if (el.contentEditable === 'true') return;
-  e.stopPropagation();
-
+function selectAnnotationInPlace(ann, el) {
+  if (state.selectedId === ann.id) return;
   state.selectedId = ann.id;
   syncStyleControlsFromSelection(ann);
-  renderAnnotations();
-  syncUiState();
 
-  // Dragging to move
-  const rect = els.overlayLayer.getBoundingClientRect();
+  // Update selection class & chrome IN-PLACE without destroying DOM (preserves dblclick!)
+  els.overlayLayer.querySelectorAll('.ed-ann.selected').forEach((node) => {
+    node.classList.remove('selected');
+    node.querySelectorAll('.ed-resize-handle, .ed-sel-actions').forEach((c) => c.remove());
+  });
+  el.classList.add('selected');
+  attachSelectionChrome(el, ann);
+  syncUiState();
+}
+
+function onAnnMouseDown(e, ann, el) {
+  if (state.activeTool !== 'select' && state.activeTool !== 'text') return;
+  if (e.button !== 0) return;
+  e.stopPropagation();
+
+  if (state.editingAnnId && state.editingAnnId !== ann.id) {
+    commitActiveTextEditor();
+  }
+
+  selectAnnotationInPlace(ann, el);
+
   const startX = e.clientX;
   const startY = e.clientY;
   const orig = JSON.parse(JSON.stringify(ann));
+  const origLeftPct = parseFloat(el.style.left) || 0;
+  const origTopPct = parseFloat(el.style.top) || 0;
+  const boxW = ann.w || (el.offsetWidth / Math.max(1, els.overlayLayer.clientWidth));
+  const boxH = ann.h || (el.offsetHeight / Math.max(1, els.overlayLayer.clientHeight));
   let moved = false;
 
   const onMove = (ev) => {
-    const dx = (ev.clientX - startX) / rect.width;
-    const dy = (ev.clientY - startY) / rect.height;
-    if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) moved = true;
-    if (!moved) return;
+    const rect = els.overlayLayer.getBoundingClientRect();
+    const dx = (ev.clientX - startX) / Math.max(1, rect.width);
+    const dy = (ev.clientY - startY) / Math.max(1, rect.height);
+    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+    moved = true;
 
     if (ann.type === 'draw') {
-      ann.points = orig.points.map((p) => ({ x: clamp01(p.x + dx), y: clamp01(p.y + dy) }));
+      const xs = orig.points.map((p) => p.x);
+      const ys = orig.points.map((p) => p.y);
+      const cdx = Math.max(-Math.min(...xs), Math.min(1 - Math.max(...xs), dx));
+      const cdy = Math.max(-Math.min(...ys), Math.min(1 - Math.max(...ys), dy));
+      ann.points = orig.points.map((p) => ({ x: clamp01(p.x + cdx), y: clamp01(p.y + cdy) }));
+      renderAnnotations();
     } else if (ann.type === 'line') {
-      ann.x1 = clamp01(orig.x1 + dx);
-      ann.y1 = clamp01(orig.y1 + dy);
-      ann.x2 = clamp01(orig.x2 + dx);
-      ann.y2 = clamp01(orig.y2 + dy);
+      const minX = Math.min(orig.x1, orig.x2);
+      const maxX = Math.max(orig.x1, orig.x2);
+      const minY = Math.min(orig.y1, orig.y2);
+      const maxY = Math.max(orig.y1, orig.y2);
+      const cdx = Math.max(-minX, Math.min(1 - maxX, dx));
+      const cdy = Math.max(-minY, Math.min(1 - maxY, dy));
+      ann.x1 = clamp01(orig.x1 + cdx);
+      ann.y1 = clamp01(orig.y1 + cdy);
+      ann.x2 = clamp01(orig.x2 + cdx);
+      ann.y2 = clamp01(orig.y2 + cdy);
+      renderAnnotations();
     } else {
-      ann.x = clamp01(orig.x + dx);
-      ann.y = clamp01(orig.y + dy);
+      const maxX = Math.max(0, 1 - Math.min(0.98, boxW));
+      const maxY = Math.max(0, 1 - Math.min(0.98, boxH));
+      ann.x = Math.max(0, Math.min(maxX, orig.x + dx));
+      ann.y = Math.max(0, Math.min(maxY, orig.y + dy));
+      // Smooth 60fps in-place DOM move without wiping innerHTML
+      el.style.left = `${ann.x * 100}%`;
+      el.style.top = `${ann.y * 100}%`;
     }
-    renderAnnotations();
   };
 
   const onUp = () => {
     window.removeEventListener('mousemove', onMove);
     window.removeEventListener('mouseup', onUp);
-    if (moved) pushHistory();
+    if (moved) {
+      pushHistory();
+      renderAnnotations();
+    }
   };
 
   window.addEventListener('mousemove', onMove);
   window.addEventListener('mouseup', onUp);
 }
 
-function startResizeAnn(e, ann) {
+function startResizeAnn(e, ann, el, corner = 'se') {
   e.stopPropagation();
   e.preventDefault();
-  const rect = els.overlayLayer.getBoundingClientRect();
   const startX = e.clientX;
   const startY = e.clientY;
+  const origX = ann.x;
+  const origY = ann.y;
   const origW = ann.w;
   const origH = ann.h;
+  const minW = 0.025;
+  const minH = 0.015;
+  let resized = false;
 
   const onMove = (ev) => {
-    const dx = (ev.clientX - startX) / rect.width;
-    const dy = (ev.clientY - startY) / rect.height;
-    ann.w = Math.max(0.02, Math.min(1 - ann.x, origW + dx));
-    ann.h = Math.max(0.015, Math.min(1 - ann.y, origH + dy));
-    renderAnnotations();
+    const rect = els.overlayLayer.getBoundingClientRect();
+    const dx = (ev.clientX - startX) / Math.max(1, rect.width);
+    const dy = (ev.clientY - startY) / Math.max(1, rect.height);
+    resized = true;
+
+    let nx = origX;
+    let ny = origY;
+    let nw = origW;
+    let nh = origH;
+
+    if (corner.includes('e')) {
+      nw = Math.max(minW, Math.min(1 - origX, origW + dx));
+    }
+    if (corner.includes('s')) {
+      nh = Math.max(minH, Math.min(1 - origY, origH + dy));
+    }
+    if (corner.includes('w')) {
+      const rightEdge = origX + origW;
+      nx = Math.max(0, Math.min(rightEdge - minW, origX + dx));
+      nw = rightEdge - nx;
+    }
+    if (corner.includes('n')) {
+      const bottomEdge = origY + origH;
+      ny = Math.max(0, Math.min(bottomEdge - minH, origY + dy));
+      nh = bottomEdge - ny;
+    }
+
+    ann.x = nx;
+    ann.y = ny;
+    ann.w = nw;
+    ann.h = nh;
+
+    // Smooth in-place resize without destroying handles!
+    el.style.left = `${nx * 100}%`;
+    el.style.top = `${ny * 100}%`;
+    el.style.width = `${nw * 100}%`;
+    el.style.height = `${nh * 100}%`;
   };
 
   const onUp = () => {
     window.removeEventListener('mousemove', onMove);
     window.removeEventListener('mouseup', onUp);
-    pushHistory();
+    if (resized) {
+      pushHistory();
+      renderAnnotations();
+    }
   };
 
   window.addEventListener('mousemove', onMove);
@@ -1094,6 +1231,78 @@ els.overlayLayer.addEventListener('mousedown', (e) => {
     state.selectedId = null;
     renderAnnotations();
     syncUiState();
+
+    // Drag on empty canvas in Select mode -> draw marquee selection box cleanly!
+    const rect0 = els.overlayLayer.getBoundingClientRect();
+    const sx = clamp01((e.clientX - rect0.left) / Math.max(1, rect0.width));
+    const sy = clamp01((e.clientY - rect0.top) / Math.max(1, rect0.height));
+    let marqueeEl = null;
+    let mx = sx;
+    let my = sy;
+    let mw = 0;
+    let mh = 0;
+
+    const onMove = (ev) => {
+      const r = els.overlayLayer.getBoundingClientRect();
+      const cx = clamp01((ev.clientX - r.left) / Math.max(1, r.width));
+      const cy = clamp01((ev.clientY - r.top) / Math.max(1, r.height));
+      mx = Math.min(sx, cx);
+      my = Math.min(sy, cy);
+      mw = Math.abs(cx - sx);
+      mh = Math.abs(cy - sy);
+      if (mw < 0.01 && mh < 0.01) return;
+      if (!marqueeEl) {
+        marqueeEl = document.createElement('div');
+        marqueeEl.className = 'ed-marquee-box';
+        els.overlayLayer.appendChild(marqueeEl);
+      }
+      marqueeEl.style.left = `${mx * 100}%`;
+      marqueeEl.style.top = `${my * 100}%`;
+      marqueeEl.style.width = `${mw * 100}%`;
+      marqueeEl.style.height = `${mh * 100}%`;
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (marqueeEl) marqueeEl.remove();
+      if (mw >= 0.01 || mh >= 0.01) {
+        const pageId = state.pages[state.currentPageIdx]?.id;
+        const pageAnns = state.annotations.filter((a) => a.pageId === pageId);
+        // Select topmost annotation intersecting the marquee box
+        for (let idx = pageAnns.length - 1; idx >= 0; idx -= 1) {
+          const a = pageAnns[idx];
+          let ax = a.x ?? 0;
+          let ay = a.y ?? 0;
+          let aw = a.w ?? 0.08;
+          let ah = a.h ?? 0.03;
+          if (a.type === 'line') {
+            ax = Math.min(a.x1, a.x2);
+            ay = Math.min(a.y1, a.y2);
+            aw = Math.max(0.02, Math.abs(a.x2 - a.x1));
+            ah = Math.max(0.02, Math.abs(a.y2 - a.y1));
+          } else if (a.type === 'draw' && Array.isArray(a.points) && a.points.length) {
+            const xs = a.points.map((p) => p.x);
+            const ys = a.points.map((p) => p.y);
+            ax = Math.min(...xs);
+            ay = Math.min(...ys);
+            aw = Math.max(0.02, Math.max(...xs) - ax);
+            ah = Math.max(0.02, Math.max(...ys) - ay);
+          }
+          const overlaps = ax < mx + mw && ax + aw > mx && ay < my + mh && ay + ah > my;
+          if (overlaps) {
+            state.selectedId = a.id;
+            syncStyleControlsFromSelection(a);
+            renderAnnotations();
+            syncUiState();
+            break;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
     return;
   }
 
@@ -1152,12 +1361,16 @@ els.overlayLayer.addEventListener('mousedown', (e) => {
     }
     state.annotations.push(ann);
     state.selectedId = ann.id;
-    dragState = { ann, startX: nx, startY: ny, rect };
+    dragState = { ann, startX: nx, startY: ny, dragged: false };
 
     const onMove = (ev) => {
       if (!dragState) return;
-      const cx = clamp01((ev.clientX - dragState.rect.left) / dragState.rect.width);
-      const cy = clamp01((ev.clientY - dragState.rect.top) / dragState.rect.height);
+      const curRect = els.overlayLayer.getBoundingClientRect();
+      const cx = clamp01((ev.clientX - curRect.left) / Math.max(1, curRect.width));
+      const cy = clamp01((ev.clientY - curRect.top) / Math.max(1, curRect.height));
+      if (Math.hypot(cx - dragState.startX, cy - dragState.startY) > 0.008) {
+        dragState.dragged = true;
+      }
       const a = dragState.ann;
       if (a.type === 'draw') {
         const last = a.points[a.points.length - 1];
@@ -1179,10 +1392,17 @@ els.overlayLayer.addEventListener('mousedown', (e) => {
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      const a = dragState?.ann;
+      const st = dragState;
+      const a = st?.ann;
       dragState = null;
-      if (a && a.type === 'draw' && a.points.length < 2) {
-        state.annotations = state.annotations.filter((x) => x.id !== a.id);
+      const tooSmall =
+        !a ||
+        !st?.dragged ||
+        (a.type === 'draw' && a.points.length < 2) ||
+        (a.type === 'line' && Math.hypot(a.x2 - a.x1, a.y2 - a.y1) < 0.012);
+      if (tooSmall) {
+        state.annotations = state.annotations.filter((x) => x.id !== a?.id);
+        if (state.selectedId === a?.id) state.selectedId = null;
       } else {
         pushHistory();
       }

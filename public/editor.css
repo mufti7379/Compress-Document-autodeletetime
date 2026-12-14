@@ -795,15 +795,60 @@ body {
 
 .ed-resize-handle {
   position: absolute;
-  right: -5px;
-  bottom: -5px;
-  width: 10px;
-  height: 10px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
   background: var(--ed-primary);
   border: 2px solid #fff;
-  cursor: nwse-resize;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.35);
+  z-index: 25;
+}
+
+.ed-resize-handle.h-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.ed-resize-handle.h-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.ed-resize-handle.h-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.ed-resize-handle.h-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.ed-sel-actions {
+  position: absolute;
+  top: -30px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--ed-dark);
+  padding: 3px 5px;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.28);
+  z-index: 28;
+  white-space: nowrap;
+}
+
+.ed-sel-actions button {
+  border: none;
+  background: #334155;
+  color: #fff;
+  border-radius: 4px;
+  padding: 2px 7px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ed-sel-actions button:hover {
+  background: var(--ed-primary);
+}
+
+.ed-sel-actions button.sel-del:hover {
+  background: var(--ed-danger);
+}
+
+.ed-marquee-box {
+  position: absolute;
+  border: 1.5px dashed var(--ed-primary);
+  background: rgba(79, 70, 229, 0.1);
+  pointer-events: none;
+  z-index: 30;
 }
 
 /* ==================== BOTTOM STATUS BAR ==================== */
