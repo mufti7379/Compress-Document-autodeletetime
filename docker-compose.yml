@@ -57,6 +57,10 @@ services:
       AI_FREE_DAILY_QUOTA: ${AI_FREE_DAILY_QUOTA:-1}
       AI_FREE_MAX_PAGES: ${AI_FREE_MAX_PAGES:-5}
       AI_PRO_MAX_PAGES: ${AI_PRO_MAX_PAGES:-100}
+      WEB_SEARCH_PROVIDER: ${WEB_SEARCH_PROVIDER:-auto}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      SERPER_API_KEY: ${SERPER_API_KEY:-}
+      WEB_SEARCH_MAX_RESULTS: ${WEB_SEARCH_MAX_RESULTS:-4}
     ports:
       # Default hanya bind ke localhost VPS agar aman di belakang Nginx/Caddy
       # dan tidak bentrok dengan port 80/443 atau project Docker lainnya.

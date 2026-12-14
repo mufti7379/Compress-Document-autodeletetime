@@ -6,6 +6,7 @@ const { promisify } = require('util');
 const { PDFDocument } = require('pdf-lib');
 const config = require('../config');
 const pdfTools = require('./pdfTools');
+const { createWebSearchService, buildSearchQuery, formatWebResultsForPrompt } = require('./webSearch');
 
 const execFileAsync = promisify(execFile);
 
@@ -33,6 +34,11 @@ const AI_MODES = {
   study: {
     id: 'study',
     label: 'Catatan Belajar & Kisi-Kisi',
+    supportsBatch: false,
+  },
+  web: {
+    id: 'web',
+    label: 'Riset Web AI (Di Luar Dokumen)',
     supportsBatch: false,
   },
 };
@@ -1033,6 +1039,85 @@ function createAiDocumentService(cfg = config, deps = {}) {
 
   const callAi = deps.callAi || defaultCallAi;
   const extractText = deps.extractText || extractTextFromPdf;
+  const webSearchSvc = deps.webSearch || createWebSearchService(cfg);
+
+  async function researchWeb({
+    question,
+    language = 'id',
+    detailLevel = 'detailed',
+    isPro = false,
+    onStage = null,
+    onChunk = null,
+  }) {
+    const q = String(question || '').trim();
+    if (!q) {
+      throw new Error('Ketik pertanyaan atau topik yang ingin dicari dengan AI Web Search.');
+    }
+
+    const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
+    const isDetailed = detailLevel !== 'brief';
+    const searchQuery = buildSearchQuery(q);
+
+    if (onStage) onStage(`Mencari referensi Web terbaru: "${searchQuery.slice(0, 60)}"...`);
+    const searchRes = await webSearchSvc.search(searchQuery, { language });
+    const webSources = searchRes.results || [];
+    const webBlock = formatWebResultsForPrompt(webSources);
+
+    if (onStage) onStage('AI sedang mensintesis jawaban dari referensi Web...');
+
+    const system =
+      `Kamu adalah asisten riset AI dengan akses Pencarian Web langsung. ` +
+      `Jawab pertanyaan pengguna langsung ke inti temuan dalam ${langName} TANPA mengulang pertanyaan pengguna. ` +
+      `Gunakan Markdown terstruktur (heading ##, bullet, bold, dan tabel Markdown padat bila ada perbandingan/data/jadwal). ` +
+      (webBlock
+        ? `Utamakan informasi dari hasil Pencarian Web di bawah dan WAJIB sertakan sitasi [Web 1], [Web 2], dst. pada setiap fakta/angka/regulasi yang diambil. Jika ada informasi tambahan dari pengetahuan umum, bedakan dengan jelas.`
+        : `Hasil pencarian web sedang kosong; jawab secara jujur berdasarkan pengetahuan Anda dan ingatkan pengguna untuk memverifikasi info terbaru.`);
+
+    const userMsg =
+      (webBlock ? `=== HASIL PENCARIAN WEB EKSTERNAL ===\n${webBlock}\n\n` : '') +
+      `Permintaan (${isDetailed ? 'jabarkan lengkap & rinci' : 'ringkas & padat'}):\n${q}`;
+
+    const aiRes = await callAi({
+      system,
+      user: userMsg,
+      expectJson: false,
+      isPro,
+      taskType: 'main',
+      onChunk,
+    });
+
+    return {
+      mode: 'web',
+      modeLabel: AI_MODES.web.label,
+      provider: aiRes.provider,
+      model: aiRes.model,
+      markdown: aiRes.text,
+      invoiceRows: null,
+      csvBuffer: null,
+      pages: [],
+      chunks: [],
+      staticCachePrefix: null,
+      webSources,
+      webQuery: searchRes.query || searchQuery,
+      webProvider: searchRes.provider || 'none',
+      ragStats: {
+        strategy: 'web-search',
+        rawChars: 0,
+        cleanedChars: 0,
+        savedPct: 0,
+        strippedRefsPages: 0,
+        compactedTableRows: 0,
+        chunksTotal: 0,
+        chunksUsed: 0,
+        webSourcesCount: webSources.length,
+        promptCacheEnabled: false,
+      },
+      totalSourcePages: 0,
+      totalAnalyzedPages: 0,
+      truncated: false,
+      usedOcr: false,
+    };
+  }
 
   async function runMapReduceSummary({
     pages,
@@ -1119,11 +1204,23 @@ function createAiDocumentService(cfg = config, deps = {}) {
     const maxPages = Math.max(1, Number(options.maxPages || 100));
     const customQuestion = String(options.customQuestion || '').trim();
     const isPro = Boolean(options.isPro);
+    const enableWebSearch = Boolean(options.webSearch) || mode === 'web';
     const onChunk = typeof options.onChunk === 'function' ? options.onChunk : null;
     const onStage = typeof options.onStage === 'function' ? options.onStage : null;
 
+    if ((!files || files.length === 0) && enableWebSearch) {
+      return researchWeb({
+        question: customQuestion,
+        language,
+        detailLevel,
+        isPro,
+        onStage,
+        onChunk,
+      });
+    }
+
     if (!files || files.length === 0) {
-      throw new Error('Unggah minimal 1 dokumen PDF terlebih dahulu.');
+      throw new Error('Unggah minimal 1 dokumen PDF terlebih dahulu (atau aktifkan Pencarian Web untuk riset tanpa PDF).');
     }
 
     const stripReferences = !REFERENCES_QUERY_REGEX.test(customQuestion);
@@ -1179,6 +1276,29 @@ function createAiDocumentService(cfg = config, deps = {}) {
       ? buildStaticDocumentSystemPrefix(fullCleanText, language)
       : null;
 
+    // Optional external Web Search enrichment (runs alongside PDF RAG!)
+    let webSources = [];
+    let webQuery = '';
+    let webProvider = 'none';
+    let webEnrichSuffix = '';
+    if (enableWebSearch && mode !== 'invoice') {
+      const firstLineHint = (cleanedPages[0]?.text || '').split('\n').find((l) => l.trim().length > 10) || '';
+      const qSeed = customQuestion || firstLineHint.slice(0, 100) || files[0].originalname;
+      webQuery = buildSearchQuery(qSeed, files[0].originalname);
+      if (webQuery) {
+        if (onStage) onStage(`Mencari referensi Web eksternal: "${webQuery.slice(0, 55)}"...`);
+        const wsRes = await webSearchSvc.search(webQuery, { language });
+        webSources = wsRes.results || [];
+        webProvider = wsRes.provider || 'none';
+        if (webSources.length > 0) {
+          webEnrichSuffix =
+            `\n\n=== REFERENSI WEB EKSTERNAL (UNTUK PENGAYAAN & VERIFIKASI DI LUAR PDF) ===\n` +
+            `${formatWebResultsForPrompt(webSources)}\n\n` +
+            `Instruksi pengayaan: Gabungkan temuan utama dari PDF (sitasi [Hal. X]) dengan konteks/fakta tambahan dari Web di atas (sitasi [Web 1], [Web 2], dst.). Pisahkan dengan jelas mana isi dokumen PDF dan mana pengayaan eksternal dari Web.`;
+        }
+      }
+    }
+
     let aiRes;
     let strategy = 'rag-top-k';
     let chunksUsed = chunks.length;
@@ -1209,7 +1329,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         mode,
         language,
         detailLevel,
-        customQuestion,
+        customQuestion: customQuestion + (webEnrichSuffix ? `\n${webEnrichSuffix}` : ''),
         isPro,
         onStage,
         onChunk,
@@ -1226,6 +1346,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         usePromptCachePrefix: true,
         staticPrefix: staticCachePrefix,
       });
+      if (webEnrichSuffix) prompt.user += webEnrichSuffix;
       aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
     } else {
       // Pillar 2: Top-K BM25 RAG retrieval (sends only Top-K chunks instead of whole PDF!)
@@ -1240,6 +1361,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
         docsBlock: ragRes.context,
         usePromptCachePrefix: false,
       });
+      if (webEnrichSuffix) prompt.user += webEnrichSuffix;
       aiRes = await callAi({ ...prompt, isPro, taskType: 'main', onChunk });
     }
 
@@ -1252,6 +1374,7 @@ function createAiDocumentService(cfg = config, deps = {}) {
       compactedTableRows: cleanStats.compactedTableRows,
       chunksTotal: chunks.length,
       chunksUsed,
+      webSourcesCount: webSources.length,
       promptCacheEnabled: Boolean(staticCachePrefix),
     };
 
@@ -1298,6 +1421,9 @@ function createAiDocumentService(cfg = config, deps = {}) {
       pages: cleanedPages,
       chunks,
       staticCachePrefix,
+      webSources,
+      webQuery,
+      webProvider,
       ragStats,
       totalSourcePages,
       totalAnalyzedPages,
@@ -1311,25 +1437,52 @@ function createAiDocumentService(cfg = config, deps = {}) {
     chunks = [],
     staticCachePrefix = null,
     contextText = '',
+    filename = '',
+    isWebOnly = false,
+    webSearch = false,
     question,
     history = [],
     language = 'id',
     isPro = false,
+    onStage = null,
     onChunk = null,
   }) {
     const q = String(question || '').trim();
     if (!q) {
-      throw new Error('Tulis pertanyaan tentang isi PDF terlebih dahulu.');
+      throw new Error('Tulis pertanyaan tentang isi PDF atau pencarian web terlebih dahulu.');
     }
 
     const langName = language === 'en' ? 'English' : 'Bahasa Indonesia';
     const recentHistory = Array.isArray(history) ? history.slice(-4) : [];
 
-    // Pillar 3A: If the compact document uses Prompt Caching, keep the IDENTICAL static system prefix!
-    if (staticCachePrefix) {
+    // Optional live Web Search enrichment (always on for standalone web-research sessions)
+    let webSources = [];
+    let webQuery = '';
+    let webProvider = 'none';
+    let webBlock = '';
+    if (webSearch || isWebOnly) {
+      webQuery = buildSearchQuery(q, isWebOnly ? '' : filename);
+      if (webQuery) {
+        if (onStage) onStage(`Mencari referensi Web: "${webQuery.slice(0, 55)}"...`);
+        const wsRes = await webSearchSvc.search(webQuery, { language });
+        webSources = wsRes.results || [];
+        webProvider = wsRes.provider || 'none';
+        webBlock = formatWebResultsForPrompt(webSources);
+      }
+    }
+
+    // Standalone Web Research follow-up (no PDF)
+    if (isWebOnly) {
+      const system =
+        `Kamu adalah asisten riset AI dengan akses Pencarian Web langsung. ` +
+        `Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang pertanyaan pengguna. ` +
+        `Gunakan Markdown rapi (bullet, tabel padat jika perlu) dan wajib sertakan sitasi [Web 1], [Web 2], dst. dari hasil web.`;
+      const userMsg =
+        (webBlock ? `=== HASIL PENCARIAN WEB EKSTERNAL ===\n${webBlock}\n\n` : '') +
+        `Pertanyaan:\n${q}`;
       const aiRes = await callAi({
-        system: staticCachePrefix,
-        user: q,
+        system,
+        user: userMsg,
         history: recentHistory,
         expectJson: false,
         isPro,
@@ -1340,7 +1493,37 @@ function createAiDocumentService(cfg = config, deps = {}) {
         answer: aiRes.text,
         provider: aiRes.provider,
         model: aiRes.model,
-        strategy: 'prompt-cache',
+        strategy: 'web-search',
+        webSources,
+        webQuery,
+        webProvider,
+      };
+    }
+
+    const webUserSuffix = webBlock
+      ? `\n\n=== REFERENSI WEB EKSTERNAL (PENGAYAAN DI LUAR PDF) ===\n${webBlock}\n` +
+        `(Gunakan sitasi [Hal. X] untuk isi PDF dan [Web 1], [Web 2] untuk pengayaan eksternal dari Web; bedakan dengan jelas.)`
+      : '';
+
+    // Pillar 3A: If the compact document uses Prompt Caching, keep the IDENTICAL static system prefix!
+    if (staticCachePrefix) {
+      const aiRes = await callAi({
+        system: staticCachePrefix,
+        user: q + webUserSuffix,
+        history: recentHistory,
+        expectJson: false,
+        isPro,
+        taskType: 'main',
+        onChunk,
+      });
+      return {
+        answer: aiRes.text,
+        provider: aiRes.provider,
+        model: aiRes.model,
+        strategy: webSources.length > 0 ? 'prompt-cache+web' : 'prompt-cache',
+        webSources,
+        webQuery,
+        webProvider,
       };
     }
 
@@ -1367,13 +1550,17 @@ function createAiDocumentService(cfg = config, deps = {}) {
     const system =
       `Kamu adalah asisten riset PDF yang cepat, akurat, dan efisien. ` +
       `Jawab langsung ke inti temuan dalam ${langName} TANPA mengulang pertanyaan pengguna. ` +
-      `Sertakan sitasi halaman ringkas seperti [Hal. X] dan gunakan Markdown rapi (bullet/tabel padat jika relevan). ` +
-      `Dasarkan jawaban HANYA pada potongan dokumen Top-${topK} berikut; jika tidak ada, nyatakan singkat tidak ditemukan di dokumen.\n\n` +
+      `Sertakan sitasi halaman ringkas [Hal. X] untuk fakta dari PDF` +
+      (webBlock ? ` dan [Web 1], [Web 2] untuk fakta pengayaan dari referensi Web eksternal (bedakan dengan jelas mana isi dokumen dan mana dari Web)` : '') +
+      `. Gunakan Markdown rapi (bullet/tabel padat jika relevan). ` +
+      (webBlock
+        ? `Dasarkan jawaban pada potongan dokumen PDF dan referensi Web di bawah.\n\n`
+        : `Dasarkan jawaban HANYA pada potongan dokumen Top-${topK} berikut; jika tidak ada, nyatakan singkat tidak ditemukan di dokumen.\n\n`) +
       `=== POTONGAN RELEVAN DOKUMEN (TOP-K RAG) ===\n${focusedContext}`;
 
     const aiRes = await callAi({
       system,
-      user: q,
+      user: q + webUserSuffix,
       history: recentHistory,
       expectJson: false,
       isPro,
@@ -1385,9 +1572,12 @@ function createAiDocumentService(cfg = config, deps = {}) {
       answer: aiRes.text,
       provider: aiRes.provider,
       model: aiRes.model,
-      strategy: 'rag-top-k',
+      strategy: webSources.length > 0 ? 'rag-top-k+web' : 'rag-top-k',
       chunksUsed,
       chunksTotal: activeChunks.length,
+      webSources,
+      webQuery,
+      webProvider,
     };
   }
 
@@ -1406,11 +1596,13 @@ function createAiDocumentService(cfg = config, deps = {}) {
       proModel: cfg.ai && cfg.ai.proModel ? cfg.ai.proModel : null,
       fastModel: cfg.ai && cfg.ai.fastModel ? cfg.ai.fastModel : null,
       ragTopK: cfg.ai ? cfg.ai.ragTopK : 5,
+      webSearch: webSearchSvc.getInfo(),
       freeDailyQuota: cfg.ai ? cfg.ai.freeDailyQuota : 1,
       freeMaxPages: cfg.ai ? cfg.ai.freeMaxPages : 5,
       freeFollowups: cfg.ai ? cfg.ai.freeFollowups : 2,
     }),
     analyzeDocuments,
+    researchWeb,
     chatWithDocument,
     cleanAndPreprocessPages,
     compactTablesInText,

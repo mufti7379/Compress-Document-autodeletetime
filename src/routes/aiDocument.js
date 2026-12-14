@@ -82,7 +82,15 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       if (turn.role === 'user') {
         lines.push(`## Pertanyaan`, '', `> ${turn.content}`, '');
       } else {
-        lines.push(turn.content, '', '---', '');
+        lines.push(turn.content, '');
+        if (Array.isArray(turn.webSources) && turn.webSources.length > 0) {
+          lines.push('### Referensi Web Eksternal', '');
+          for (const src of turn.webSources) {
+            lines.push(`- **[Web ${src.index}]** [${src.title}](${src.url})`);
+          }
+          lines.push('');
+        }
+        lines.push('---', '');
       }
     }
     return lines.join('\n');
@@ -95,17 +103,22 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       try {
         pruneMaps();
         const files = req.files || [];
-        if (files.length === 0) {
-          return res.status(400).json({ error: 'Unggah minimal 1 dokumen PDF terlebih dahulu.' });
-        }
-
-        const mode = ['qa', 'summary', 'invoice', 'contract', 'study'].includes(req.body.mode)
+        const mode = ['qa', 'summary', 'invoice', 'contract', 'study', 'web'].includes(req.body.mode)
           ? req.body.mode
           : 'qa';
         const language = req.body.language === 'en' ? 'en' : 'id';
         const detailLevel = req.body.detailLevel === 'brief' ? 'brief' : 'detailed';
         const customQuestion = String(req.body.customQuestion || '').trim();
+        const webSearch =
+          req.body.webSearch === 'true' || req.body.webSearch === true || mode === 'web';
         const wantAsync = req.body.async === 'true' || req.body.async === true;
+
+        if (files.length === 0 && !(webSearch && customQuestion)) {
+          return res.status(400).json({
+            error:
+              'Unggah minimal 1 dokumen PDF, atau aktifkan Pencarian Web lalu ketik pertanyaan riset Anda.',
+          });
+        }
 
         const enforce = config.saas && config.saas.enforcePlans;
         const isPro = Boolean(req.isPro);
@@ -154,18 +167,24 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         const maxPages = isPro
           ? config.ai?.proMaxPages || 100
           : config.ai?.freeMaxPages || 5;
-        const targetFiles = mode === 'invoice' ? files : [files[0]];
+        const targetFiles = files.length === 0 ? [] : mode === 'invoice' ? files : [files[0]];
+        const isWebOnly = targetFiles.length === 0;
         const ownerUserId = req.user ? req.user.id : null;
         const ownerIp = req.clientIp || '';
 
         const executeAnalyze = async (onStage, onChunk = null) => {
-          onStage('Membersihkan teks PDF & membangun indeks chunk RAG...');
+          onStage(
+            isWebOnly
+              ? 'Mencari referensi Web terbaru dengan AI...'
+              : 'Membersihkan teks PDF & membangun indeks chunk RAG...'
+          );
           const analysis = await aiService.analyzeDocuments(targetFiles, {
             mode,
             language,
             detailLevel,
             maxPages,
             customQuestion,
+            webSearch,
             isPro,
             onStage,
             onChunk,
@@ -184,9 +203,15 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             sessionId,
             ownerUserId,
             ownerIp,
-            filename: targetFiles.map((f) => f.originalname).join(', '),
-            baseName: storage.sanitizeBaseName(targetFiles[0].originalname),
-            mode,
+            isWebOnly,
+            webSearchDefault: webSearch,
+            filename: isWebOnly
+              ? 'riset-web-ai'
+              : targetFiles.map((f) => f.originalname).join(', '),
+            baseName: isWebOnly
+              ? storage.sanitizeBaseName(customQuestion.slice(0, 40) || 'riset-web-ai')
+              : storage.sanitizeBaseName(targetFiles[0].originalname),
+            mode: analysis.mode,
             modeLabel: analysis.modeLabel,
             language,
             pages: Array.isArray(analysis.pages) ? analysis.pages : [],
@@ -198,7 +223,11 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
             followupCount: 0,
             messages: [
               { role: 'user', content: initialUserPrompt },
-              { role: 'assistant', content: analysis.markdown },
+              {
+                role: 'assistant',
+                content: analysis.markdown,
+                webSources: analysis.webSources || [],
+              },
             ],
             expiresAt: Date.now() + ttlMs,
           };
@@ -218,8 +247,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           }
 
           outputs.push({
-            buffer: Buffer.from(analysis.markdown, 'utf8'),
-            baseName: `${baseName}-ai-${mode}`,
+            buffer: Buffer.from(buildFullConversationMarkdown(sessionObj), 'utf8'),
+            baseName: `${baseName}-ai-${analysis.mode}`,
             extension: '.md',
             mimeType: 'text/markdown; charset=utf-8',
             detail: `${analysis.modeLabel} (Markdown)`,
@@ -234,13 +263,13 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
                 userId: ownerUserId,
                 clientIp: ownerIp,
                 tool: 'ai-document',
-                fileCount: targetFiles.length,
+                fileCount: Math.max(1, targetFiles.length),
                 totalBytes,
               })
               .catch(() => {});
           }
 
-          const truncatedForFree = Boolean(!isPro && analysis.totalSourcePages > maxPages);
+          const truncatedForFree = Boolean(!isPro && !isWebOnly && analysis.totalSourcePages > maxPages);
           const freeFollowups = config.ai?.freeFollowups ?? 2;
 
           return {
@@ -250,6 +279,11 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
               sessionId,
               mode: analysis.mode,
               modeLabel: analysis.modeLabel,
+              isWebOnly,
+              webSearchEnabled: webSearch,
+              webSources: analysis.webSources || [],
+              webQuery: analysis.webQuery || '',
+              webProvider: analysis.webProvider || 'none',
               provider: analysis.provider,
               model: analysis.model,
               initialPrompt: initialUserPrompt,
@@ -349,6 +383,10 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
       const enforce = config.saas && config.saas.enforcePlans;
       const isPro = Boolean(req.isPro);
       const freeFollowups = config.ai?.freeFollowups ?? 2;
+      const useWebSearch =
+        req.body.webSearch === 'true' ||
+        req.body.webSearch === true ||
+        Boolean(session.isWebOnly);
 
       if (enforce && !isPro && session.followupCount >= freeFollowups) {
         return res.status(429).json({
@@ -358,22 +396,30 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         });
       }
 
-      const executeChat = async (onChunk = null) => {
+      const executeChat = async (onStage = null, onChunk = null) => {
         const reply = await aiService.chatWithDocument({
           pages: session.pages,
           chunks: session.chunks,
           staticCachePrefix: session.staticCachePrefix,
           contextText: session.contextText,
+          filename: session.filename,
+          isWebOnly: Boolean(session.isWebOnly),
+          webSearch: useWebSearch,
           question,
           history: session.messages,
           language: session.language,
           isPro,
+          onStage,
           onChunk,
         });
 
         session.followupCount += 1;
         session.messages.push({ role: 'user', content: question });
-        session.messages.push({ role: 'assistant', content: reply.answer });
+        session.messages.push({
+          role: 'assistant',
+          content: reply.answer,
+          webSources: reply.webSources || [],
+        });
 
         return {
           sessionId,
@@ -384,6 +430,8 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           strategy: reply.strategy || null,
           chunksUsed: reply.chunksUsed ?? null,
           chunksTotal: reply.chunksTotal ?? null,
+          webSources: reply.webSources || [],
+          webQuery: reply.webQuery || '',
           remainingFollowups: isPro ? null : Math.max(0, freeFollowups - session.followupCount),
           exportTranscriptUrl: `/api/ai/export/${sessionId}`,
         };
@@ -396,7 +444,9 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
           ownerUserId: req.user ? req.user.id : null,
           ownerIp: req.clientIp || '',
           status: 'processing',
-          stage: 'Memilih halaman relevan & mengirim ke AI...',
+          stage: useWebSearch
+            ? 'Mencari referensi Web & memilih konteks relevan...'
+            : 'Memilih halaman relevan & mengirim ke AI...',
           partialText: '',
           startedAt: Date.now(),
           expiresAt: Date.now() + 20 * 60 * 1000,
@@ -405,10 +455,15 @@ function createAiDocumentRouter({ aiService, storage, upload, config, db, authMi
         };
         aiJobs.set(aiJobId, jobEntry);
 
-        executeChat((partial) => {
-          jobEntry.partialText = partial;
-          jobEntry.stage = 'AI sedang menulis jawaban...';
-        })
+        executeChat(
+          (st) => {
+            jobEntry.stage = st;
+          },
+          (partial) => {
+            jobEntry.partialText = partial;
+            jobEntry.stage = 'AI sedang menulis jawaban...';
+          }
+        )
           .then((result) => {
             jobEntry.status = 'done';
             jobEntry.result = result;

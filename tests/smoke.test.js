@@ -17,6 +17,11 @@ const {
   retrieveTopKChunks,
   selectRelevantContext,
 } = require('../src/services/aiDocument');
+const {
+  createWebSearchService,
+  buildSearchQuery,
+  formatWebResultsForPrompt,
+} = require('../src/services/webSearch');
 const baseConfig = require('../src/config');
 
 async function generateTestImage(width = 1600, height = 1200) {
@@ -371,6 +376,37 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
   console.log('✓ [AI RAG 4-Pillar] Pre-processing + BM25 Top-K + Map-Reduce + Fast/Main Model Split OK');
 
   const capturedChatSystems = [];
+  const mockWebSearch = createWebSearchService(cfg, {
+    async search(query) {
+      return {
+        provider: 'mock-web',
+        query,
+        results: [
+          {
+            index: 1,
+            title: 'Portal Resmi SSCASN & Aturan CPNS 2026',
+            url: 'https://sscasn.bkn.go.id/info',
+            snippet: 'Syarat batas usia maksimal pelamar CPNS umumnya 35 tahun dan verifikasi ijazah melalui PDDIKTI.',
+            domain: 'sscasn.bkn.go.id',
+          },
+          {
+            index: 2,
+            title: 'Panduan Perpajakan PPN 11% Terbaru',
+            url: 'https://pajak.go.id/ppn',
+            snippet: 'Tarif PPN berlaku 11% atas jasa kena pajak sesuai UU HPP.',
+            domain: 'pajak.go.id',
+          },
+        ],
+      };
+    },
+  });
+
+  // 0d. Unit check: Web Search query builder & prompt formatter
+  const builtQ = buildSearchQuery('Tolong jabarkan syarat usia dan verifikasi ijazah', 'Formasi_CPNS_2026.pdf');
+  assert.ok(builtQ.includes('syarat usia') && builtQ.includes('Formasi'), 'Query web search harus ringkas dan membawa konteks judul PDF');
+  const formattedWeb = formatWebResultsForPrompt((await mockWebSearch.search(builtQ)).results);
+  assert.ok(formattedWeb.includes('[Web 1]') && formattedWeb.includes('sscasn.bkn.go.id'));
+
   const mockAiService = createAiDocumentService(
     {
       ...cfg,
@@ -392,6 +428,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
       },
     },
     {
+      webSearch: mockWebSearch,
       async extractText(_buf, { maxPages }) {
         const analyzed = Math.min(6, maxPages);
         const pages = [];
@@ -726,13 +763,14 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(aiInv.aiResult.invoiceRows.length, 1);
     assert.ok(aiInv.files.some((f) => f.outputName.endsWith('.csv')), 'Harus menghasilkan file Excel .csv');
 
-    // Pro User async follow-up chat streams partialText via polling
+    // Pro User async follow-up chat with Hybrid Web Search enrichment + live streaming
     const proChatRes = await fetch(`${baseUrl}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: userCookie },
       body: JSON.stringify({
         sessionId: aiInv.aiResult.sessionId,
-        question: 'Kapan jatuh tempo pembayarannya?',
+        question: 'Kapan jatuh tempo pembayarannya dan berapa tarif PPN resmi di Indonesia?',
+        webSearch: true,
         async: true,
       }),
     });
@@ -752,7 +790,26 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     }
     assert.ok(proChatDone && proChatDone.model === 'gemini-2.5-pro-fast', 'Pro chat harus memakai AI_PRO_MODEL');
     assert.strictEqual(sawPartial, true, 'Polling async AI harus meneruskan live partialText');
-    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, Async AI Fast Pro Model + Live Streaming & R2 OK');
+    assert.ok(Array.isArray(proChatDone.webSources) && proChatDone.webSources.length >= 2, 'Hybrid Web Search harus mengembalikan webSources');
+
+    // Pro User runs Standalone AI Web Search (0 PDF files!) + Export Markdown includes Web URLs
+    const fWebOnly = new FormData();
+    fWebOnly.append('mode', 'web');
+    fWebOnly.append('webSearch', 'true');
+    fWebOnly.append('customQuestion', 'Apa syarat terbaru batas usia CPNS 2026 di SSCASN?');
+    const webOnlyRes = await fetch(`${baseUrl}/api/ai/analyze`, {
+      method: 'POST',
+      headers: { Cookie: userCookie },
+      body: fWebOnly,
+    });
+    assert.strictEqual(webOnlyRes.status, 200, 'Standalone AI Web Search tanpa PDF harus berhasil');
+    const webOnlyData = await webOnlyRes.json();
+    assert.strictEqual(webOnlyData.aiResult.isWebOnly, true);
+    assert.ok(webOnlyData.aiResult.webSources.length >= 2);
+    const webMdRes = await fetch(`${baseUrl}${webOnlyData.aiResult.exportTranscriptUrl}`);
+    const webMdText = await webMdRes.text();
+    assert.ok(webMdText.includes('https://sscasn.bkn.go.id/info'), 'Transkrip .md harus mencantumkan tautan Referensi Web Eksternal');
+    console.log('✓ [Kompress Pro] Visual Editor, E-Signature, Hybrid & Standalone AI Web Search + Live Streaming & R2 OK');
 
     // 6. Merge + Split + ZIP + Images->PDF + Watermark
     const fMerge = new FormData();

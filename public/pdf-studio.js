@@ -255,6 +255,7 @@
     aiFollowupBadge: document.getElementById('aiFollowupBadge'),
     aiFollowupInput: document.getElementById('aiFollowupInput'),
     aiFollowupSendBtn: document.getElementById('aiFollowupSendBtn'),
+    aiFollowupWebSearch: document.getElementById('aiFollowupWebSearch'),
     aiFollowupAlert: document.getElementById('aiFollowupAlert'),
     copyAiBtn: document.getElementById('copyAiBtn'),
     ocrPreviewBox: document.getElementById('ocrPreviewBox'),
@@ -267,6 +268,7 @@
 
     mergeOutputName: document.getElementById('mergeOutputName'),
     aiModeBtns: document.querySelectorAll('.ai-mode-btn'),
+    aiWebSearchToggle: document.getElementById('aiWebSearchToggle'),
     aiDepthSelect: document.getElementById('aiDepthSelect'),
     aiLangSelect: document.getElementById('aiLangSelect'),
     aiQuestionInput: document.getElementById('aiQuestionInput'),
@@ -840,6 +842,46 @@
     }
   }
 
+  function canRunAiWebOnly() {
+    return (
+      studio.activeTool === 'ai' &&
+      studio.files.length === 0 &&
+      Boolean(els.aiWebSearchToggle && els.aiWebSearchToggle.checked) &&
+      Boolean(els.aiQuestionInput && els.aiQuestionInput.value.trim().length > 0)
+    );
+  }
+
+  function updateRunButtonState() {
+    if (studio.activeTool === 'compress') return;
+    const meta = getEffectiveMeta();
+    const webOnly = canRunAiWebOnly();
+    const webOn = Boolean(els.aiWebSearchToggle && els.aiWebSearchToggle.checked);
+
+    if (studio.files.length === 0) {
+      if (webOnly && !studio.busy) {
+        els.runBtn.disabled = false;
+        els.runBtn.textContent = '🌐 Cari & Jabarkan dari Web';
+      } else {
+        els.runBtn.disabled = true;
+        els.runBtn.textContent =
+          studio.activeTool === 'ai' && webOn
+            ? 'Ketik Pertanyaan untuk Cari di Web'
+            : 'Pilih File untuk Mulai';
+      }
+      return;
+    }
+
+    const ready = studio.files.length >= meta.minFiles && !studio.busy;
+    els.runBtn.disabled = !ready;
+    if (studio.files.length < meta.minFiles) {
+      els.runBtn.textContent = `Minimal ${meta.minFiles} file diperlukan`;
+    } else if (studio.activeTool === 'ai' && webOn && studio.aiMode !== 'invoice') {
+      els.runBtn.textContent = '🌐 Analisis PDF + Pencarian Web';
+    } else {
+      els.runBtn.textContent = meta.runLabel(studio.files.length);
+    }
+  }
+
   function renderQueue() {
     if (studio.activeTool === 'compress') return;
     const meta = getEffectiveMeta();
@@ -847,8 +889,7 @@
 
     if (studio.files.length === 0) {
       els.queueSection.classList.add('hidden');
-      els.runBtn.disabled = true;
-      els.runBtn.textContent = 'Pilih File untuk Mulai';
+      updateRunButtonState();
       return;
     }
 
@@ -937,12 +978,7 @@
       els.queueList.appendChild(li);
     });
 
-    const ready = studio.files.length >= meta.minFiles && !studio.busy;
-    els.runBtn.disabled = !ready;
-    els.runBtn.textContent =
-      studio.files.length < meta.minFiles
-        ? `Minimal ${meta.minFiles} file diperlukan`
-        : meta.runLabel(studio.files.length);
+    updateRunButtonState();
   }
 
   function buildRequest() {
@@ -950,17 +986,26 @@
     const t = studio.activeTool;
 
     if (t === 'ai') {
+      const webOn = Boolean(els.aiWebSearchToggle && els.aiWebSearchToggle.checked);
       studio.files.forEach((x) => fd.append('files', x.file));
-      fd.append('mode', studio.aiMode);
+      fd.append('mode', studio.files.length === 0 && webOn ? 'web' : studio.aiMode);
       fd.append('detailLevel', els.aiDepthSelect ? els.aiDepthSelect.value : 'detailed');
       fd.append('language', els.aiLangSelect.value);
+      fd.append('webSearch', webOn ? 'true' : 'false');
       fd.append('async', 'true');
       if (els.aiQuestionInput.value.trim()) {
         fd.append('customQuestion', els.aiQuestionInput.value.trim());
       }
+      if (studio.files.length === 0 && webOn) {
+        return { url: '/api/ai/analyze', fd, label: 'Mencari referensi Web terbaru & menjabarkan jawaban...' };
+      }
       const modeNames = {
-        qa: 'Membaca PDF & menjabarkan jawaban Anda secara rinci...',
-        summary: 'Membedah isi dokumen secara menyeluruh...',
+        qa: webOn
+          ? 'Membaca PDF + mencari referensi Web eksternal...'
+          : 'Membaca PDF & menjabarkan jawaban Anda secara rinci...',
+        summary: webOn
+          ? 'Membedah isi dokumen + pengayaan referensi Web...'
+          : 'Membedah isi dokumen secara menyeluruh...',
         invoice: 'Mengekstrak data invoice ke tabel Excel...',
         contract: 'Menganalisis risiko & pasal kontrak secara rinci...',
         study: 'Menyusun catatan belajar & kisi-kisi lengkap...',
@@ -1117,7 +1162,7 @@
   }
 
   function runTool() {
-    if (studio.busy || studio.files.length === 0) return;
+    if (studio.busy || (studio.files.length === 0 && !canRunAiWebOnly())) return;
     const reqInfo = buildRequest();
     if (!reqInfo) return;
 
@@ -1300,7 +1345,7 @@
     return html.join('');
   }
 
-  function appendChatMessage(role, content) {
+  function appendChatMessage(role, content, webSources = []) {
     if (!els.aiChatThread) return;
     if (role === 'user') {
       const div = document.createElement('div');
@@ -1315,7 +1360,8 @@
 
     const head = document.createElement('div');
     head.className = 'ai-msg-assistant-head';
-    head.innerHTML = `<span>✨ Penjabaran AI Dokumen</span>`;
+    const hasWeb = Array.isArray(webSources) && webSources.length > 0;
+    head.innerHTML = `<span>✨ ${hasWeb ? 'Penjabaran AI + Referensi Web' : 'Penjabaran AI Dokumen'}</span>`;
     const cpBtn = document.createElement('button');
     cpBtn.type = 'button';
     cpBtn.className = 'btn btn-ghost btn-sm';
@@ -1332,6 +1378,34 @@
     body.innerHTML = renderSafeMarkdown(content);
 
     box.append(head, body);
+
+    if (hasWeb) {
+      const srcWrap = document.createElement('div');
+      srcWrap.className = 'ai-sources-wrap';
+      srcWrap.innerHTML = `<div class="ai-sources-title">🌐 Referensi Web Eksternal (${webSources.length})</div>`;
+      const list = document.createElement('div');
+      list.className = 'ai-sources-list';
+      for (const src of webSources) {
+        if (!src || !src.url || !/^https?:\/\//i.test(src.url)) continue;
+        const a = document.createElement('a');
+        a.className = 'ai-source-chip';
+        a.href = src.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.title = src.snippet || src.title || src.url;
+        const shortTitle = String(src.title || src.domain || src.url).slice(0, 52);
+        a.innerHTML =
+          `<span class="ai-source-badge">Web ${escapeHtml(src.index || '')}</span>` +
+          `<span>${escapeHtml(shortTitle)}</span>` +
+          (src.domain ? `<span class="ai-source-domain">· ${escapeHtml(src.domain)}</span>` : '');
+        list.appendChild(a);
+      }
+      if (list.children.length > 0) {
+        srcWrap.appendChild(list);
+        box.appendChild(srcWrap);
+      }
+    }
+
     els.aiChatThread.appendChild(box);
   }
 
@@ -1361,12 +1435,18 @@
     els.aiChatThread.appendChild(loader);
     loader.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
+    const wantWeb = Boolean(els.aiFollowupWebSearch && els.aiFollowupWebSearch.checked);
     let streamBubble = null;
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: studio.aiSessionId, question: q, async: true }),
+        body: JSON.stringify({
+          sessionId: studio.aiSessionId,
+          question: q,
+          webSearch: wantWeb,
+          async: true,
+        }),
       });
       let data = await res.json().catch(() => ({}));
 
@@ -1395,7 +1475,7 @@
       loader.remove();
       if (streamBubble && streamBubble.box) streamBubble.box.remove();
       studio.lastAiMarkdown = data.answer || '';
-      appendChatMessage('assistant', data.answer || '');
+      appendChatMessage('assistant', data.answer || '', data.webSources || []);
       updateFollowupBadge(data.remainingFollowups);
       if (data.exportTranscriptUrl && els.exportAiMdBtn) {
         els.exportAiMdBtn.href = data.exportTranscriptUrl;
@@ -1478,14 +1558,20 @@
 
       const pills = [
         `<span class="pill pill-pro">${escapeHtml(ai.modeLabel)}</span>`,
-        `<span class="pill">${ai.totalAnalyzedPages}/${ai.totalSourcePages} halaman</span>`,
+        ai.isWebOnly
+          ? `<span class="pill">Riset Web Mandiri</span>`
+          : `<span class="pill">${ai.totalAnalyzedPages}/${ai.totalSourcePages} halaman</span>`,
       ];
       if (ai.usedOcr) pills.push(`<span class="pill pill-success">OCR Scan Otomatis</span>`);
+      if (Array.isArray(ai.webSources) && ai.webSources.length > 0) {
+        pills.push(`<span class="pill pill-pro">🌐 Web Search (${ai.webSources.length} sumber)</span>`);
+      }
       if (ai.ragStats) {
         const stratMap = {
           'rag-top-k': `RAG Top-${ai.ragStats.chunksUsed}/${ai.ragStats.chunksTotal} chunk`,
           'prompt-cache': 'Prompt Cache',
           'map-reduce': 'Map-Reduce',
+          'web-search': 'AI Web Search',
           'invoice-extract': 'Ekstrak Cepat',
         };
         const stratLabel = stratMap[ai.ragStats.strategy] || ai.ragStats.strategy;
@@ -1548,8 +1634,11 @@
       if (ai.initialPrompt) {
         appendChatMessage('user', ai.initialPrompt);
       }
-      appendChatMessage('assistant', ai.markdown || '');
+      appendChatMessage('assistant', ai.markdown || '', ai.webSources || []);
 
+      if (els.aiFollowupWebSearch) {
+        els.aiFollowupWebSearch.checked = Boolean(ai.webSearchEnabled || ai.isWebOnly);
+      }
       if (ai.sessionId && els.aiFollowupWrap) {
         els.aiFollowupWrap.classList.remove('hidden');
         els.aiFollowupAlert.classList.add('hidden');
@@ -1647,8 +1736,16 @@
     chip.addEventListener('click', () => {
       els.aiQuestionInput.value = chip.dataset.aiStarter;
       els.aiQuestionInput.focus();
+      updateRunButtonState();
     });
   });
+
+  if (els.aiWebSearchToggle) {
+    els.aiWebSearchToggle.addEventListener('change', updateRunButtonState);
+  }
+  if (els.aiQuestionInput) {
+    els.aiQuestionInput.addEventListener('input', updateRunButtonState);
+  }
 
   document.querySelectorAll('[data-followup]').forEach((chip) => {
     chip.addEventListener('click', () => sendAiFollowup(chip.dataset.followup));

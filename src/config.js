@@ -182,6 +182,13 @@ const config = {
     freeFollowups: parsePositiveInt(process.env.AI_FREE_FOLLOWUPS, 2),
     proMaxPages: parsePositiveInt(process.env.AI_PRO_MAX_PAGES, 100),
   },
+  webSearch: {
+    provider: cleanEnv(process.env.WEB_SEARCH_PROVIDER || 'auto').toLowerCase(),
+    tavilyApiKey: cleanEnv(process.env.TAVILY_API_KEY),
+    serperApiKey: cleanEnv(process.env.SERPER_API_KEY),
+    maxResults: parsePositiveInt(process.env.WEB_SEARCH_MAX_RESULTS, 4),
+    timeoutMs: parsePositiveInt(process.env.WEB_SEARCH_TIMEOUT_MS, 8000),
+  },
 };
 
 config.maxFileSizeBytes = config.maxFileSizeMB * 1024 * 1024;

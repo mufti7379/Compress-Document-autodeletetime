@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Studio Pro — Suite PDF &amp; Kompresi Dokumen</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/styles.css?v=20261214-10" />
+  <link rel="stylesheet" href="/styles.css?v=20261214-14" />
 </head>
 <body>
   <div class="app-shell">
@@ -420,9 +420,13 @@
                 <button type="button" class="chip" data-followup="Sebutkan hal paling krusial atau larangan yang sering membuat orang gagal/keliru di dokumen ini.">Poin krusial &amp; larangan</button>
               </div>
               <div class="ai-followup-form">
-                <input id="aiFollowupInput" type="text" class="text-input" placeholder="Ketik pertanyaan lanjutan tentang isi PDF ini... (Enter untuk kirim)" />
+                <input id="aiFollowupInput" type="text" class="text-input" placeholder="Ketik pertanyaan lanjutan tentang isi PDF atau riset Web... (Enter untuk kirim)" />
                 <button id="aiFollowupSendBtn" type="button" class="btn btn-primary">Kirim</button>
               </div>
+              <label class="checkbox-row ai-web-toggle-inline">
+                <input id="aiFollowupWebSearch" type="checkbox" />
+                <span>🌐 Sertakan Pencarian Web eksternal untuk pertanyaan lanjutan ini</span>
+              </label>
               <div id="aiFollowupAlert" class="alert hidden" role="alert"></div>
             </div>
           </div>
@@ -477,6 +481,16 @@
               <button type="button" class="chip" data-ai-starter="Ekstrak semua daftar, kuota, syarat kualifikasi, dan buat dalam tabel rapi.">Buat tabel daftar</button>
               <button type="button" class="chip" data-ai-starter="Sebutkan semua tanggal penting, tenggat waktu, biaya, dan alur prosedurnya secara rinci.">Jadwal &amp; alur</button>
             </div>
+          </div>
+
+          <div class="field-group">
+            <label class="ai-web-card">
+              <input id="aiWebSearchToggle" type="checkbox" />
+              <div>
+                <strong>🌐 Pencarian Web Eksternal (AI Search)</strong>
+                <span>Perkaya &amp; verifikasi jawaban dengan referensi di luar dokumen PDF — bisa juga langsung bertanya tanpa upload PDF.</span>
+              </div>
+            </label>
           </div>
 
           <div class="grid-2 field-group">
@@ -681,6 +695,16 @@
             <label for="wmText" class="field-label">Teks Watermark</label>
             <input id="wmText" type="text" class="text-input" placeholder="Contoh: RAHASIA / DRAFT" />
           </div>
+          <div class="field-group">
+            <label class="ai-web-card">
+              <input id="aiWebSearchToggle" type="checkbox" />
+              <div>
+                <strong>🌐 Pencarian Web Eksternal (AI Search)</strong>
+                <span>Perkaya &amp; verifikasi jawaban dengan referensi di luar dokumen PDF — bisa juga langsung bertanya tanpa upload PDF.</span>
+              </div>
+            </label>
+          </div>
+
           <div class="grid-2 field-group">
             <div>
               <label for="wmPosition" class="field-label">Posisi</label>
@@ -695,6 +719,16 @@
               <input id="wmColor" type="color" value="#475569" class="color-input" />
             </div>
           </div>
+          <div class="field-group">
+            <label class="ai-web-card">
+              <input id="aiWebSearchToggle" type="checkbox" />
+              <div>
+                <strong>🌐 Pencarian Web Eksternal (AI Search)</strong>
+                <span>Perkaya &amp; verifikasi jawaban dengan referensi di luar dokumen PDF — bisa juga langsung bertanya tanpa upload PDF.</span>
+              </div>
+            </label>
+          </div>
+
           <div class="grid-2 field-group">
             <div>
               <label for="wmSize" class="field-label">Ukuran Font</label>
@@ -728,7 +762,17 @@
                 <option value="number">1, 2, 3...</option>
               </select>
             </div>
-            <div class="grid-2 field-group">
+            <div class="field-group">
+            <label class="ai-web-card">
+              <input id="aiWebSearchToggle" type="checkbox" />
+              <div>
+                <strong>🌐 Pencarian Web Eksternal (AI Search)</strong>
+                <span>Perkaya &amp; verifikasi jawaban dengan referensi di luar dokumen PDF — bisa juga langsung bertanya tanpa upload PDF.</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="grid-2 field-group">
               <div>
                 <label for="pnPosition" class="field-label">Posisi</label>
                 <select id="pnPosition" class="select-input">
@@ -890,6 +934,6 @@
 
   <script src="/saas.js?v=20261214-10"></script>
   <script src="/app.js?v=20261214-10"></script>
-  <script src="/pdf-studio.js?v=20261214-13"></script>
+  <script src="/pdf-studio.js?v=20261214-14"></script>
 </body>
 </html>
