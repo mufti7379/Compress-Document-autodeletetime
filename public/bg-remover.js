@@ -6,7 +6,7 @@ const state = {
   backdropImg: null,
   engine: 'ai', // 'ai' | 'signature' | 'fast'
   tolerance: 32,
-  sigThreshold: 36,
+  sigThreshold: 54,
   sigInkColor: 'original',
   sigAutoCrop: true,
   bgFill: 'transparent', // 'transparent' | '#hex' | 'image'
@@ -116,13 +116,13 @@ function parseHexToRgb(hex) {
 }
 
 /**
- * Dedicated Signature & Stamp Paper Cleaner:
- * 1) Estimates local paper brightness (removes uneven phone shadows & gray gradients)
- * 2) Extracts ink strokes cleanly including inside closed loops (a, o, e, g)
- * 3) Decontaminates white paper halo ("buram putih") on anti-aliased edge pixels
- * 4) Optionally boosts ink to crisp jet-black / blue / red & auto-crops empty margins
+ * Dedicated Signature & Stamp Paper Cleaner (Pro Scanner Grade):
+ * 1) Estimates local paper RGB (removes uneven phone shadows & cool/warm lighting tints)
+ * 2) White-balances every pixel against local paper -> bluish/yellowish paper becomes pure (255,255,255)
+ * 3) Extracts ink strokes cleanly including inside closed loops (a, o, e, g) with zero white/blue haze
+ * 4) Removes stray isolated noise speckles (connected-component despeckle) & auto-crops margins
  */
-function removeSignaturePaperBackground(img, { threshold = 36, inkColor = 'original', autoCrop = true } = {}) {
+function removeSignaturePaperBackground(img, { threshold = 54, inkColor = 'original', autoCrop = true } = {}) {
   const w = img.naturalWidth;
   const h = img.naturalHeight;
 
@@ -134,38 +134,43 @@ function removeSignaturePaperBackground(img, { threshold = 36, inkColor = 'origi
   const imgData = srcCtx.getImageData(0, 0, w, h);
   const d = imgData.data;
 
-  // Step 1: Build smooth local paper-brightness map (downscale -> upscale) to neutralize shadows
-  const gridW = Math.max(16, Math.min(48, Math.round(w / 24)));
-  const gridH = Math.max(16, Math.min(48, Math.round(h / 24)));
+  // Step 1: Estimate local paper RGB using a coarse morphological max-filter (radius 2)
+  // so dense signature ink never pulls down the local paper color estimate!
+  const gridW = Math.max(12, Math.min(36, Math.round(w / 28)));
+  const gridH = Math.max(12, Math.min(36, Math.round(h / 28)));
   const small = document.createElement('canvas');
   small.width = gridW;
   small.height = gridH;
   const sCtx = small.getContext('2d', { willReadFrequently: true });
   sCtx.drawImage(img, 0, 0, gridW, gridH);
 
-  // Dilate local max brightness (3x3 max filter on small grid) so ink strokes don't darken the paper estimate
   const sData = sCtx.getImageData(0, 0, gridW, gridH);
   const sd = sData.data;
   const dilated = new Uint8ClampedArray(sd.length);
   for (let y = 0; y < gridH; y += 1) {
     for (let x = 0; x < gridW; x += 1) {
-      let maxR = 0;
-      let maxG = 0;
-      let maxB = 0;
-      for (let dy = -1; dy <= 1; dy += 1) {
+      let bestLum = -1;
+      let bestR = 235;
+      let bestG = 235;
+      let bestB = 235;
+      for (let dy = -2; dy <= 2; dy += 1) {
         const ny = Math.max(0, Math.min(gridH - 1, y + dy));
-        for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dx = -2; dx <= 2; dx += 1) {
           const nx = Math.max(0, Math.min(gridW - 1, x + dx));
           const idx = (ny * gridW + nx) * 4;
-          if (sd[idx] > maxR) maxR = sd[idx];
-          if (sd[idx + 1] > maxG) maxG = sd[idx + 1];
-          if (sd[idx + 2] > maxB) maxB = sd[idx + 2];
+          const lum = 0.299 * sd[idx] + 0.587 * sd[idx + 1] + 0.114 * sd[idx + 2];
+          if (lum > bestLum) {
+            bestLum = lum;
+            bestR = sd[idx];
+            bestG = sd[idx + 1];
+            bestB = sd[idx + 2];
+          }
         }
       }
       const oIdx = (y * gridW + x) * 4;
-      dilated[oIdx] = Math.max(125, maxR);
-      dilated[oIdx + 1] = Math.max(125, maxG);
-      dilated[oIdx + 2] = Math.max(125, maxB);
+      dilated[oIdx] = Math.max(115, bestR);
+      dilated[oIdx + 1] = Math.max(115, bestG);
+      dilated[oIdx + 2] = Math.max(115, bestB);
       dilated[oIdx + 3] = 255;
     }
   }
@@ -181,89 +186,141 @@ function removeSignaturePaperBackground(img, { threshold = 36, inkColor = 'origi
   bgCtx.drawImage(small, 0, 0, w, h);
   const bgD = bgCtx.getImageData(0, 0, w, h).data;
 
-  // Step 2: Threshold + anti-aliased alpha + white-fringe color decontamination
-  const softSpan = 34;
+  // Step 2: White-balance every pixel against local paper RGB so bluish/yellowish paper becomes pure (255,255,255)!
+  const softSpan = 28;
   const solidInkRgb = inkColor !== 'original' ? parseHexToRgb(inkColor) : null;
 
-  let minX = w;
-  let minY = h;
-  let maxX = -1;
-  let maxY = -1;
+  for (let i = 0; i < d.length; i += 4) {
+    const origA = d[i + 3];
+    if (origA < 10) {
+      d[i + 3] = 0;
+      continue;
+    }
 
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const i = (y * w + x) * 4;
-      const r = d[i];
-      const g = d[i + 1];
-      const b = d[i + 2];
-      const origA = d[i + 3];
+    const pr = Math.max(100, bgD[i]);
+    const pg = Math.max(100, bgD[i + 1]);
+    const pb = Math.max(100, bgD[i + 2]);
 
-      if (origA < 10) {
-        d[i + 3] = 0;
-        continue;
+    // Normalized white-balanced RGB (paper pixels -> ~255, 255, 255!)
+    const nr = Math.min(255, (d[i] / pr) * 255);
+    const ng = Math.min(255, (d[i + 1] / pg) * 255);
+    const nb = Math.min(255, (d[i + 2] / pb) * 255);
+
+    const nLum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+    const darkness = Math.max(0, 255 - nLum);
+    // Relative chroma AFTER removing paper color cast (only real colored stamps/blue ink have high chroma!)
+    const relChroma = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
+    const inkScore = Math.max(darkness, relChroma * 0.92);
+
+    if (inkScore <= threshold) {
+      d[i + 3] = 0;
+      continue;
+    }
+
+    let alphaF = (inkScore - threshold) / softSpan;
+    if (alphaF > 1) alphaF = 1;
+    // Steep S-curve kills foggy light-gray paper halos while keeping smooth pen edges
+    alphaF = alphaF * alphaF * (3 - 2 * alphaF);
+    const newA = Math.round(alphaF * (origA / 255) * 255);
+
+    if (newA < 18) {
+      d[i + 3] = 0;
+      continue;
+    }
+
+    if (solidInkRgb) {
+      d[i] = solidInkRgb[0];
+      d[i + 1] = solidInkRgb[1];
+      d[i + 2] = solidInkRgb[2];
+    } else {
+      // Unmix pure white (255) out of normalized edge pixels -> zero white/cyan halo!
+      const denom = Math.max(0.32, alphaF);
+      d[i] = Math.max(0, Math.min(255, Math.round((nr - (1 - alphaF) * 255) / denom)));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round((ng - (1 - alphaF) * 255) / denom)));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round((nb - (1 - alphaF) * 255) / denom)));
+    }
+    d[i + 3] = newA;
+  }
+
+  // Step 3: Connected-component despeckle (wipe tiny isolated paper/JPEG dust islands!)
+  const totalPx = w * h;
+  const minIslandPx = Math.max(6, Math.min(60, Math.round(totalPx * 0.00018)));
+  const visited = new Uint8Array(totalPx);
+  const stack = new Int32Array(totalPx);
+  const compPixels = [];
+
+  for (let start = 0; start < totalPx; start += 1) {
+    if (visited[start] || d[start * 4 + 3] === 0) continue;
+    let sp = 0;
+    stack[sp++] = start;
+    visited[start] = 1;
+    compPixels.length = 0;
+    let maxAlphaInComp = 0;
+
+    while (sp > 0) {
+      const pos = stack[--sp];
+      compPixels.push(pos);
+      const a = d[pos * 4 + 3];
+      if (a > maxAlphaInComp) maxAlphaInComp = a;
+
+      const x = pos % w;
+      const y = (pos - x) / w;
+      if (x > 0 && !visited[pos - 1] && d[(pos - 1) * 4 + 3] > 0) {
+        visited[pos - 1] = 1;
+        stack[sp++] = pos - 1;
       }
-
-      const pr = bgD[i];
-      const pg = bgD[i + 1];
-      const pb = bgD[i + 2];
-
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const paperLum = 0.299 * pr + 0.587 * pg + 0.114 * pb;
-      const darkness = Math.max(0, paperLum - lum);
-      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      const inkScore = Math.max(darkness, chroma * 0.88);
-
-      if (inkScore <= threshold) {
-        d[i + 3] = 0;
-        continue;
+      if (x < w - 1 && !visited[pos + 1] && d[(pos + 1) * 4 + 3] > 0) {
+        visited[pos + 1] = 1;
+        stack[sp++] = pos + 1;
       }
-
-      let alphaF = (inkScore - threshold) / softSpan;
-      if (alphaF > 1) alphaF = 1;
-      // Slightly crisp curve to eliminate foggy gray fringes
-      alphaF = Math.pow(alphaF, 0.85);
-      const newA = Math.round(alphaF * (origA / 255) * 255);
-
-      if (newA < 8) {
-        d[i + 3] = 0;
-        continue;
+      if (y > 0 && !visited[pos - w] && d[(pos - w) * 4 + 3] > 0) {
+        visited[pos - w] = 1;
+        stack[sp++] = pos - w;
       }
-
-      if (solidInkRgb) {
-        d[i] = solidInkRgb[0];
-        d[i + 1] = solidInkRgb[1];
-        d[i + 2] = solidInkRgb[2];
-      } else {
-        // Color decontamination: unmix white/gray paper out of anti-aliased edge pixels!
-        const denom = Math.max(0.28, alphaF);
-        d[i] = Math.max(0, Math.min(255, Math.round((r - (1 - alphaF) * pr) / denom)));
-        d[i + 1] = Math.max(0, Math.min(255, Math.round((g - (1 - alphaF) * pg) / denom)));
-        d[i + 2] = Math.max(0, Math.min(255, Math.round((b - (1 - alphaF) * pb) / denom)));
+      if (y < h - 1 && !visited[pos + w] && d[(pos + w) * 4 + 3] > 0) {
+        visited[pos + w] = 1;
+        stack[sp++] = pos + w;
       }
-      d[i + 3] = newA;
+    }
 
-      if (newA >= 24) {
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+    // Remove tiny noise dust OR faint foggy blotches that never reach solid ink density
+    if (compPixels.length < minIslandPx || (compPixels.length < minIslandPx * 6 && maxAlphaInComp < 150)) {
+      for (let k = 0; k < compPixels.length; k += 1) {
+        d[compPixels[k] * 4 + 3] = 0;
       }
     }
   }
 
   srcCtx.putImageData(imgData, 0, 0);
 
-  if (autoCrop && maxX > minX && maxY > minY) {
-    const pad = Math.max(12, Math.round(Math.min(w, h) * 0.025));
-    const cx = Math.max(0, minX - pad);
-    const cy = Math.max(0, minY - pad);
-    const cw = Math.min(w - cx, maxX - minX + 1 + pad * 2);
-    const ch = Math.min(h - cy, maxY - minY + 1 + pad * 2);
-    const cropped = document.createElement('canvas');
-    cropped.width = cw;
-    cropped.height = ch;
-    cropped.getContext('2d').drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
-    return cropped;
+  // Step 4: Clean Auto-Crop around surviving signature ink
+  if (autoCrop) {
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        if (d[(y * w + x) * 4 + 3] >= 28) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX > minX && maxY > minY) {
+      const pad = Math.max(10, Math.round(Math.min(w, h) * 0.03));
+      const cx = Math.max(0, minX - pad);
+      const cy = Math.max(0, minY - pad);
+      const cw = Math.min(w - cx, maxX - minX + 1 + pad * 2);
+      const ch = Math.min(h - cy, maxY - minY + 1 + pad * 2);
+      const cropped = document.createElement('canvas');
+      cropped.width = cw;
+      cropped.height = ch;
+      cropped.getContext('2d').drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+      return cropped;
+    }
   }
 
   return srcCanvas;
