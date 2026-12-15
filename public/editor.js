@@ -522,11 +522,109 @@ function compareInkMasks(scanMask, candMask, wordText = '') {
 }
 
 /**
+ * Fast pixel probe over the rendered PDF canvas to detect real vertical & horizontal table border lines.
+ * Prevents native/OCR text hitboxes from merging across table columns (e.g. JABATAN + KUALIFIKASI)
+ * or table rows, and clamps origBox erasers strictly inside cell borders so black grid lines stay 100% intact!
+ */
+function createCanvasBorderProbe(canvas, cssW, cssH) {
+  if (!canvas || !canvas.width || !canvas.height || !cssW || !cssH) return null;
+  let data;
+  const cw = canvas.width;
+  const ch = canvas.height;
+  try {
+    data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cw, ch).data;
+  } catch {
+    return null;
+  }
+  const sx = cw / cssW;
+  const sy = ch / cssH;
+  const isDark = (px, py) => {
+    const idx = (py * cw + px) * 4;
+    return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 182;
+  };
+
+  const hasVerticalBorder = (x1Css, x2Css, yTopCss, yBotCss) => {
+    const xStart = Math.max(0, Math.floor(Math.min(x1Css, x2Css) * sx) - 1);
+    const xEnd = Math.min(cw - 1, Math.ceil(Math.max(x1Css, x2Css) * sx) + 1);
+    const lineH = Math.max(8, (yBotCss - yTopCss) * sy);
+    const padY = Math.max(8, Math.round(lineH * 0.65));
+    const yStart = Math.max(0, Math.floor(yTopCss * sy) - padY);
+    const yEnd = Math.min(ch - 1, Math.ceil(yBotCss * sy) + padY);
+    const spanY = yEnd - yStart + 1;
+    if (spanY < 16 || xEnd < xStart) return { found: false, xCss: null };
+
+    for (let x = xStart; x <= xEnd; x += 1) {
+      let darkCnt = 0;
+      let maxRun = 0;
+      let curRun = 0;
+      let gap = 0;
+      for (let y = yStart; y <= yEnd; y += 1) {
+        // Check x ± 1px to handle slight 1–2° scan tilt
+        const d =
+          isDark(x, y) ||
+          (x > 0 && isDark(x - 1, y)) ||
+          (x + 1 < cw && isDark(x + 1, y));
+        if (d) {
+          darkCnt += 1;
+          curRun += 1;
+          gap = 0;
+          if (curRun > maxRun) maxRun = curRun;
+        } else {
+          gap += 1;
+          if (gap > 2) curRun = 0;
+        }
+      }
+      if (maxRun >= Math.max(18, spanY * 0.72) && darkCnt >= spanY * 0.68) {
+        return { found: true, xCss: x / sx };
+      }
+    }
+    return { found: false, xCss: null };
+  };
+
+  const hasHorizontalBorder = (y1Css, y2Css, xLeftCss, xRightCss) => {
+    const yStart = Math.max(0, Math.floor(Math.min(y1Css, y2Css) * sy) - 1);
+    const yEnd = Math.min(ch - 1, Math.ceil(Math.max(y1Css, y2Css) * sy) + 1);
+    const xStart = Math.max(0, Math.floor(Math.min(xLeftCss, xRightCss) * sx));
+    const xEnd = Math.min(cw - 1, Math.ceil(Math.max(xLeftCss, xRightCss) * sx));
+    const spanX = xEnd - xStart + 1;
+    if (spanX < 20 || yEnd < yStart) return { found: false, yCss: null };
+
+    for (let y = yStart; y <= yEnd; y += 1) {
+      let darkCnt = 0;
+      let maxRun = 0;
+      let curRun = 0;
+      let gap = 0;
+      for (let x = xStart; x <= xEnd; x += 1) {
+        const d =
+          isDark(x, y) ||
+          (y > 0 && isDark(x, y - 1)) ||
+          (y + 1 < ch && isDark(x, y + 1));
+        if (d) {
+          darkCnt += 1;
+          curRun += 1;
+          gap = 0;
+          if (curRun > maxRun) maxRun = curRun;
+        } else {
+          gap += 1;
+          if (gap > 2) curRun = 0;
+        }
+      }
+      if (maxRun >= Math.max(24, spanX * 0.62) && darkCnt >= spanX * 0.58) {
+        return { found: true, yCss: y / sy };
+      }
+    }
+    return { found: false, yCss: null };
+  };
+
+  return { hasVerticalBorder, hasHorizontalBorder };
+}
+
+/**
  * Visually identify the exact font family of a scanned page by rendering real OCR sample words
  * in candidate fonts (Bookman Old Style, Times New Roman, Arial/Helvetica, Libre Baskerville, Courier)
  * and computing 2D pixel + aspect similarity directly against the scanned page canvas!
  */
-async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = null) {
+async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = null, { strictSerifOverride = false } = {}) {
   // Ensure Bookman Old Style & Libre Baskerville web fonts are loaded BEFORE comparing pixels!
   await Promise.allSettled([
     ensureGoogleFontLoaded('Bookman Old Style'),
@@ -586,9 +684,9 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
     const serifFamilies = ['Bookman Old Style', 'Libre Baskerville', 'times'];
     const bestSerifScore = Math.max(...serifFamilies.map((f) => scores.get(f) ?? 0));
     const helvScore = scores.get('helvetica') ?? 0;
-    const pageHasSerifs =
-      (scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.06) ||
-      bestSerifScore >= helvScore - 0.032;
+    const pageHasSerifs = strictSerifOverride
+      ? scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.1 && bestSerifScore >= helvScore - 0.01
+      : (scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.06) || bestSerifScore >= helvScore - 0.032;
 
     const pool = pageHasSerifs ? serifFamilies : VISUAL_FONT_CANDIDATES.map((c) => c.family);
     let bestFamily = pool[0];
@@ -641,7 +739,7 @@ function measureTextWidthPx(text, fontFamily, fontSizePx, bold = false, italic =
  * Group native/searchable PDF lines into unified paragraph blocks (matching Nitro PDF / Acrobat)
  * so editing a multi-line paragraph reflows naturally instead of forcing line-by-line edits.
  */
-function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
+function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH, borderProbe = null) {
   const newPointPattern = /^(\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)]|[•\-–—:]|Pasal\s|BAB\s|Menimbang|Mengingat|MEMUTUSKAN|MENETAPKAN|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH)/i;
   const paragraphs = [];
 
@@ -682,6 +780,17 @@ function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
         const gapY = item.yPx - lastLn.bottomPx;
         const refH = Math.max(lastLn.fontH, item.fontH, 10);
         if (gapY > refH * 2.2 || gapY < -refH * 0.35) continue;
+
+        // Never merge consecutive table rows across a horizontal black table border!
+        if (borderProbe) {
+          const ovLeft = Math.max(lastLn.nx, nx) * pageW;
+          const ovRight = Math.min(lastLn.nx + lastLn.nw, nx + nw) * pageW;
+          const checkLeft = ovRight - ovLeft >= 24 ? ovLeft : Math.min(lastLn.nx, nx) * pageW;
+          const checkRight = ovRight - ovLeft >= 24 ? ovRight : Math.max(lastLn.nx + lastLn.nw, nx + nw) * pageW;
+          if (borderProbe.hasHorizontalBorder(lastLn.bottomPx - 2, item.yPx + 2, checkLeft, checkRight).found) {
+            continue;
+          }
+        }
 
         const hRatio = Math.min(lastLn.fontH, item.fontH) / Math.max(lastLn.fontH, item.fontH, 1);
         if (hRatio < 0.68) continue;
@@ -1847,15 +1956,25 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         });
       }
 
-      // Group horizontal spans on the same baseline (keep justified lines intact, split wide table gaps)
+      // Build fast pixel probe over rendered canvas so table columns & rows NEVER merge across grid borders!
+      const borderProbe = createCanvasBorderProbe(els.pdfCanvas, pageW, pageH);
+
+      // Group horizontal spans on the same baseline (keep justified lines intact, NEVER cross vertical table borders!)
       rawItems.sort((a, b) => Math.round(a.baseline / 4) - Math.round(b.baseline / 4) || a.x - b.x);
       const merged = [];
       for (const it of rawItems) {
         const prev = merged[merged.length - 1];
         const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(4, prev.fontH * 0.36);
         const gap = prev ? it.x - (prev.x + prev.w) : 999;
+        let crossesVerticalBorder = false;
+        if (sameLine && borderProbe && gap >= -2 && gap <= Math.max(24, prev.fontH * 2.6)) {
+          const yTop = Math.min(prev.y, it.y);
+          const yBot = Math.max(prev.y + prev.h, it.y + it.h);
+          crossesVerticalBorder = borderProbe.hasVerticalBorder(prev.x + prev.w - 2, it.x + 2, yTop, yBot).found;
+        }
         if (
           sameLine &&
+          !crossesVerticalBorder &&
           gap >= -Math.max(4, prev.fontH * 0.3) &&
           gap <= Math.max(18, prev.fontH * 2.4)
         ) {
@@ -1874,20 +1993,65 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         }
       }
 
-      // Group consecutive lines into unified PARAGRAPH blocks (so editing works per-paragraph, not per-line!)
-      hitBlocks = groupNativeLinesIntoParagraphs(merged, pageW, pageH);
+      // Group consecutive lines into unified PARAGRAPH blocks (respecting horizontal table borders!)
+      hitBlocks = groupNativeLinesIntoParagraphs(merged, pageW, pageH, borderProbe);
 
-      // If this PDF is an OCR-searchable PDF (invisible Tesseract/GlyphLessFont), run Visual Pixel Font Matcher!
+      // Clamp hitbox edges strictly inside nearby table borders so origBox NEVER erases black table grid lines!
+      if (borderProbe) {
+        for (const hb of hitBlocks) {
+          const x0 = hb.nx * pageW;
+          const x1 = (hb.nx + hb.nw) * pageW;
+          const y0 = hb.ny * pageH;
+          const y1 = (hb.ny + hb.nh) * pageH;
+          const leftB = borderProbe.hasVerticalBorder(x0 - 4, x0 + 4, y0, y1);
+          const rightB = borderProbe.hasVerticalBorder(x1 - 4, x1 + 4, y0, y1);
+          const topB = borderProbe.hasHorizontalBorder(y0 - 4, y0 + 3, x0, x1);
+          const botB = borderProbe.hasHorizontalBorder(y1 - 3, y1 + 4, x0, x1);
+          let adjX0 = x0;
+          let adjX1 = x1;
+          let adjY0 = y0;
+          let adjY1 = y1;
+          if (leftB.found && leftB.xCss != null && leftB.xCss + 2 < adjX1 - 8) {
+            adjX0 = Math.max(adjX0, leftB.xCss + 2);
+          }
+          if (rightB.found && rightB.xCss != null && rightB.xCss - 2 > adjX0 + 8) {
+            adjX1 = Math.min(adjX1, rightB.xCss - 2);
+          }
+          if (topB.found && topB.yCss != null && topB.yCss + 2 < adjY1 - 6) {
+            adjY0 = Math.max(adjY0, topB.yCss + 2);
+          }
+          if (botB.found && botB.yCss != null && botB.yCss - 2 > adjY0 + 6) {
+            adjY1 = Math.min(adjY1, botB.yCss - 2);
+          }
+          hb.nx = clamp01(adjX0 / pageW);
+          hb.nw = Math.min(1 - hb.nx, Math.max(0.012, (adjX1 - adjX0) / pageW));
+          hb.ny = clamp01(adjY0 / pageH);
+          hb.nh = Math.min(1 - hb.ny, Math.max(0.01, (adjY1 - adjY0) / pageH));
+        }
+      }
+
+      // If this PDF is an OCR-searchable PDF (GlyphLessFont OR generic Helvetica over scanned Serif pixels),
+      // run Visual Pixel Font Matcher so edited text ALWAYS matches the real printed font!
       const ocrFontCount = hitBlocks.filter((b) => b.isOcrFont).length;
-      if (hitBlocks.length >= 3 && ocrFontCount / hitBlocks.length >= 0.5 && ocrKey) {
+      const genericHelvCount = hitBlocks.filter((b) => (b.fontFamily || 'helvetica') === 'helvetica').length;
+      const likelyOcrLayer = hitBlocks.length >= 3 && ocrFontCount / hitBlocks.length >= 0.4;
+      const shouldVerifyVisualFont =
+        likelyOcrLayer ||
+        (hitBlocks.length >= 3 && genericHelvCount / hitBlocks.length >= 0.6 && nativeSampleWords.length >= 2);
+      if (shouldVerifyVisualFont && ocrKey) {
         let domFont = state.pageFontCache.get(ocrKey);
         if (!domFont) {
-          domFont = await detectPageDominantFont(hitBlocks, nativeSampleWords);
+          domFont = await detectPageDominantFont(hitBlocks, nativeSampleWords, null, {
+            strictSerifOverride: !likelyOcrLayer,
+          });
           state.pageFontCache.set(ocrKey, domFont);
           ensureGoogleFontLoaded(domFont).catch(() => {});
         }
         for (const hb of hitBlocks) {
-          if (hb.isOcrFont) hb.fontFamily = domFont;
+          if (hb.isOcrFont || (domFont !== 'helvetica' && (hb.fontFamily || 'helvetica') === 'helvetica')) {
+            hb.fontFamily = domFont;
+            hb.isOcrFont = true;
+          }
         }
       }
 
