@@ -47,15 +47,14 @@ async function ensureGoogleFontLoaded(family) {
   if (!clean || isBuiltinFontKey(clean)) return true;
   if (loadedGoogleFonts.has(clean)) return true;
 
-  // Bookman Old Style is loaded via @font-face (/vendor/fonts/bookman/*) with Libre Baskerville fallback
+  // Bookman Old Style uses system TrueType Bookman if available, else TrueType Libre Baskerville (matches PDF export 1:1)
   if (clean.toLowerCase() === 'bookman old style') {
     try {
       await Promise.allSettled([
         document.fonts.load('400 16px "Bookman Old Style"'),
         document.fonts.load('700 16px "Bookman Old Style"'),
+        ensureGoogleFontLoaded('Libre Baskerville'),
       ]);
-      // Also preload Libre Baskerville silently in case system lacks Bookman
-      ensureGoogleFontLoaded('Libre Baskerville').catch(() => {});
       loadedGoogleFonts.add(clean);
       return true;
     } catch {
@@ -844,9 +843,9 @@ function computeMatchedTypography(blk, pageDominantFont, pageMeta = null) {
       : (pageMeta.pageBodyFontH || 0.013);
     const blkWordH = Number(blk.medianWordH || blk.fontH || baseWordH);
     const rel = blkWordH / Math.max(0.004, baseWordH);
-    const div = inTable ? 0.80 : isAllCapsLine ? 0.72 : 0.88;
+    const div = inTable ? 0.86 : isAllCapsLine ? 0.72 : 0.88;
     const targetWordH = rel >= 0.78 && rel <= 1.22 ? baseWordH : blkWordH;
-    fontPx = Math.max(7.5, Math.min(pageH * 0.06, (targetWordH / div) * pageH));
+    fontPx = Math.max(7.0, Math.min(pageH * 0.06, (targetWordH / div) * pageH));
   } else {
     const heightCoverage = isAllCapsLine
       ? 0.70
@@ -874,13 +873,15 @@ function computeMatchedTypography(blk, pageDominantFont, pageMeta = null) {
 
   // Row-Height Guard: ensure wrapped text NEVER overflows more lines than the original paragraph/table cell!
   const isBold = useDominant ? sample.isBold : Boolean(blk.bold);
-  if (isParagraph && blk.nw > 0.04) {
-    const maxWpx = Math.max(18, blk.nw * pageW - (inTable ? 6 : 2));
+  if (isParagraph && blk.nw > 0.03) {
+    const cellRight = inTable && blk.cellX != null && blk.cellW ? blk.cellX + blk.cellW : blk.nx + blk.nw;
+    const availNormW = inTable ? Math.max(blk.nw, cellRight - blk.nx) : blk.nw;
+    const maxWpx = Math.max(18, availNormW * pageW - (inTable ? 2 : 2));
     const maxLinesAllowed = Math.max(1, Number(blk.lineCount) || 1);
     const maxBoxHpx = Math.max(14, (inTable && blk.cellH ? blk.cellH : blk.nh) * pageH + 2);
-    const lhMult = inTable ? 1.16 : 1.30;
+    const lhMult = inTable ? 1.15 : 1.30;
     let guard = 0;
-    while (guard < 14 && fontPx > Math.max(6.5, pageH * 0.0068)) {
+    while (guard < 14 && fontPx > Math.max(6.2, pageH * 0.0064)) {
       const estLines = estimateWrappedLinesPx(blk.text, chosenFamily, fontPx, isBold, maxWpx);
       if (estLines <= maxLinesAllowed && estLines * fontPx * lhMult <= maxBoxHpx + 3) break;
       fontPx *= 0.94;
@@ -2104,7 +2105,7 @@ async function convertPageSpecFullUniform(pageSpec) {
   const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
   const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
   const unifiedBodyFontRatio = Math.max(0.0085, Math.min(0.022, pageBodyWordH / 0.88));
-  const unifiedTableFontRatio = Math.max(0.0068, Math.min(0.016, pageTableWordH / 0.80));
+  const unifiedTableFontRatio = Math.max(0.0064, Math.min(0.0155, pageTableWordH / 0.86));
 
   state.annotations = state.annotations.filter(
     (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
@@ -2128,7 +2129,8 @@ async function convertPageSpecFullUniform(pageSpec) {
     const conf = Number(b.conf ?? 85);
     const txtTrim = String(b.text || '').trim();
     const isValidShortMarker = /^(\d{1,4}[.)]?|[a-z][.)]|[A-Z]|NO|:)$/i.test(txtTrim);
-    if (conf < 56 || (txtTrim.length <= 4 && !isValidShortMarker && conf < 78)) {
+    const isTableJunk = inTable && txtTrim.length <= 2 && !/^\d{1,2}$/.test(txtTrim) && conf < 68;
+    if (conf < 56 || isTableJunk || (txtTrim.length <= 4 && !isValidShortMarker && conf < 78)) {
       skippedLowConf += 1;
       continue;
     }
@@ -2164,28 +2166,38 @@ async function convertPageSpecFullUniform(pageSpec) {
 
     const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
 
+    const realCellX = inTable && Number.isFinite(Number(b.cellX)) ? clamp01(Number(b.cellX)) : nx;
+    const realCellY = inTable && Number.isFinite(Number(b.cellY)) ? clamp01(Number(b.cellY)) : ny;
+    const realCellW = inTable && Number(b.cellW) > 0 ? Math.min(1 - realCellX, Number(b.cellW)) : nw;
+    const realCellH = inTable && Number(b.cellH) > 0 ? Math.min(1 - realCellY, Number(b.cellH)) : nh;
+    // Allow multi-line table cells to wrap across the full inner cell width (preventing premature wraps)
+    const effectiveBgW =
+      inTable && (Number(b.lineCount) || 1) >= 2
+        ? Math.min(realCellW, Math.max(nw, realCellX + realCellW - nx))
+        : nw;
+
     // Strict Row-Height Guard: ensure NO paragraph or table cell ever wraps beyond its original line count!
-    if (isParagraph && nw > 0.03) {
-      const maxWpx = Math.max(16, nw * refPageW - (inTable ? 6 : 2));
+    if (isParagraph && effectiveBgW > 0.03) {
+      const maxWpx = Math.max(16, effectiveBgW * refPageW - 2);
       const maxLines = Math.max(1, Number(b.lineCount) || 1);
-      const maxBoxHpx = Math.max(12, nh * refPageH + 2);
-      const lhMult = inTable ? 1.16 : 1.30;
+      const maxBoxHpx = Math.max(12, (inTable ? Math.max(nh, realCellH) : nh) * refPageH + 2);
+      const lhMult = inTable ? 1.15 : 1.30;
       let curFontPx = fontSizeRatio * refPageH;
       let guard = 0;
-      while (guard < 14 && curFontPx > Math.max(6.5, refPageH * 0.0068)) {
+      while (guard < 14 && curFontPx > Math.max(6.2, refPageH * 0.0064)) {
         const estLines = estimateWrappedLinesPx(b.text, detectedFont, curFontPx, Boolean(isBold), maxWpx);
         if (estLines <= maxLines && estLines * curFontPx * lhMult <= maxBoxHpx + 3) break;
         curFontPx *= 0.94;
         guard += 1;
       }
-      fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
+      fontSizeRatio = Math.max(0.0064, curFontPx / refPageH);
     }
 
     const lineHeightRatio =
       !inTable && isParagraph && Number(b.lineStepRatio) > 0
         ? Math.max(fontSizeRatio * 1.08, Math.min(fontSizeRatio * 1.9, Number(b.lineStepRatio)))
         : inTable
-        ? fontSizeRatio * 1.16
+        ? fontSizeRatio * 1.15
         : null;
 
     const pageSkewDeg = Number(data.skewDeg) || 0;
@@ -2201,16 +2213,16 @@ async function convertPageSpecFullUniform(pageSpec) {
       type: 'text',
       x: nx,
       y: ny,
-      bgW: nw,
+      bgW: effectiveBgW,
       // Tight bgH prevents clipping adjacent lines (such as "REPUBLIK INDONESIA," above the Minister stamp!)
       bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
       ...(inTable
         ? {
             inTable: true,
-            cellX: nx,
-            cellY: ny,
-            cellW: nw,
-            cellH: nh,
+            cellX: realCellX,
+            cellY: realCellY,
+            cellW: realCellW,
+            cellH: realCellH,
           }
         : {}),
       text: b.text,

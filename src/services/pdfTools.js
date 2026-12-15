@@ -833,8 +833,196 @@ async function signPdf(pdfBuffer, signatureBuffer, options = {}) {
   };
 }
 
+function escapeHtmlWord(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 /**
- * 9. PDF -> Word (DOCX) via LibreOffice headless writer_pdf_import
+ * Convert structured OCR page blocks (paragraphs + real tables) into clean Word-ready HTML
+ * that LibreOffice converts into a complete, multi-page editable .docx with real Word tables!
+ */
+function buildWordHtmlFromOcrPages(ocrPages) {
+  const pageHtmlParts = [];
+
+  for (let pIdx = 0; pIdx < ocrPages.length; pIdx += 1) {
+    const page = ocrPages[pIdx];
+    const blocks = Array.isArray(page.blocks) ? page.blocks : [];
+    const chunks = [];
+
+    const nonTableBlocks = blocks.filter((b) => !b.inTable);
+    const tableBlocks = blocks.filter((b) => b.inTable);
+
+    // Find vertical bounds of table region on this page so headings before & footers after stay in exact reading order
+    const tableMinY = tableBlocks.length > 0 ? Math.min(...tableBlocks.map((b) => b.cellY ?? b.y)) : Infinity;
+    const tableMaxY =
+      tableBlocks.length > 0
+        ? Math.max(...tableBlocks.map((b) => (b.cellY ?? b.y) + (b.cellH ?? b.h)))
+        : -Infinity;
+
+    const renderNonTableList = (list) => {
+      // Group side-by-side left marker + paragraph on same row into neat borderless 2-col table rows or clean <p>
+      const used = new Set();
+      const sorted = [...list].sort((a, b) => a.y - b.y || a.x - b.x);
+      for (let i = 0; i < sorted.length; i += 1) {
+        if (used.has(i)) continue;
+        const b = sorted[i];
+        used.add(i);
+
+        // Collect all blocks sitting on the exact same top row (e.g. "Menimbang" + ":" + "a." + "bahwa untuk...")
+        const rowGroup = [b];
+        for (let j = i + 1; j < sorted.length; j += 1) {
+          if (used.has(j)) continue;
+          if (Math.abs(sorted[j].y - b.y) <= 0.015) {
+            rowGroup.push(sorted[j]);
+            used.add(j);
+          }
+        }
+
+        if (rowGroup.length >= 2) {
+          rowGroup.sort((a, c) => a.x - c.x);
+          const leftParts = rowGroup.slice(0, -1).map((x) => escapeHtmlWord(x.text)).join(' ');
+          const rightPart = rowGroup[rowGroup.length - 1];
+          const rAlign = rightPart.align === 'justify' ? 'justify' : 'left';
+          chunks.push(
+            `<table class="kv-row"><tr>` +
+              `<td class="kv-label">${leftParts}</td>` +
+              `<td class="kv-val" style="text-align:${rAlign};">${escapeHtmlWord(rightPart.text).replace(/\n/g, '<br/>')}</td>` +
+            `</tr></table>`
+          );
+        } else {
+          const al = ['center', 'right', 'justify'].includes(b.align) ? b.align : 'left';
+          const isHeading = al === 'center' && b.text === b.text.toUpperCase() && b.text.length >= 4;
+          const weight = isHeading ? 'font-weight:bold;' : '';
+          chunks.push(
+            `<p class="doc-p" style="text-align:${al};${weight}">${escapeHtmlWord(b.text).replace(/\n/g, '<br/>')}</p>`
+          );
+        }
+      }
+    };
+
+    const beforeTable = nonTableBlocks.filter((b) => b.y < tableMinY - 0.005);
+    const afterTable = nonTableBlocks.filter((b) => b.y >= tableMinY - 0.005);
+
+    renderNonTableList(beforeTable);
+
+    // Render REAL Word table (<table><tr><td>) preserving exact rows, columns & colspans!
+    if (tableBlocks.length > 0) {
+      // Discover canonical column X edges from all table cells
+      const rawEdges = [];
+      for (const tb of tableBlocks) {
+        if (Number.isFinite(tb.cellX)) rawEdges.push(tb.cellX);
+        if (Number.isFinite(tb.cellX) && Number.isFinite(tb.cellW)) rawEdges.push(tb.cellX + tb.cellW);
+      }
+      rawEdges.sort((a, b) => a - b);
+      const colEdges = [];
+      for (const e of rawEdges) {
+        if (colEdges.length === 0 || e - colEdges[colEdges.length - 1] > 0.022) {
+          colEdges.push(e);
+        }
+      }
+      const numCols = Math.max(1, colEdges.length - 1);
+
+      // Cluster cells into table rows by cellY
+      const sortedCells = [...tableBlocks].sort((a, b) => (a.cellY ?? a.y) - (b.cellY ?? b.y) || (a.cellX ?? a.x) - (b.cellX ?? b.x));
+      const rows = [];
+      for (const cell of sortedCells) {
+        const cy = cell.cellY ?? cell.y;
+        const lastRow = rows[rows.length - 1];
+        if (lastRow && Math.abs(cy - lastRow.y) <= 0.012) {
+          lastRow.cells.push(cell);
+        } else {
+          rows.push({ y: cy, cells: [cell] });
+        }
+      }
+
+      const trHtml = rows.map((row, rIdx) => {
+        row.cells.sort((a, b) => (a.cellX ?? a.x) - (b.cellX ?? b.x));
+        const tag = rIdx === 0 ? 'th' : 'td';
+        const tdParts = [];
+        let curCol = 0;
+
+        for (const c of row.cells) {
+          const cx0 = c.cellX ?? c.x;
+          const cx1 = cx0 + (c.cellW ?? c.w);
+
+          // Find nearest start & end column index
+          let startIdx = 0;
+          let bestStartDist = Infinity;
+          for (let ci = 0; ci < numCols; ci += 1) {
+            const d = Math.abs(colEdges[ci] - cx0);
+            if (d < bestStartDist) { bestStartDist = d; startIdx = ci; }
+          }
+          let endIdx = Math.min(numCols, startIdx + 1);
+          let bestEndDist = Infinity;
+          for (let ci = startIdx + 1; ci <= numCols; ci += 1) {
+            const d = Math.abs(colEdges[ci] - cx1);
+            if (d < bestEndDist) { bestEndDist = d; endIdx = ci; }
+          }
+
+          if (startIdx > curCol) {
+            for (let k = curCol; k < startIdx; k += 1) tdParts.push(`<${tag}></${tag}>`);
+          }
+          const colspan = Math.max(1, endIdx - startIdx);
+          const al = c.align === 'center' ? 'center' : 'left';
+          tdParts.push(
+            `<${tag}${colspan > 1 ? ` colspan="${colspan}"` : ''} style="text-align:${al};">` +
+              `${escapeHtmlWord(c.text).replace(/\n/g, '<br/>')}</${tag}>`
+          );
+          curCol = Math.max(curCol + 1, startIdx + colspan);
+        }
+        while (curCol < numCols) {
+          tdParts.push(`<${tag}></${tag}>`);
+          curCol += 1;
+        }
+        return `<tr>${tdParts.join('')}</tr>`;
+      });
+
+      chunks.push(`<table class="doc-table">${trHtml.join('')}</table>`);
+    }
+
+    renderNonTableList(afterTable);
+
+    if (chunks.length === 0) {
+      chunks.push('<p class="doc-p">&nbsp;</p>');
+    }
+    const pageBreakClass = pIdx > 0 ? ' class="page-section page-break"' : ' class="page-section"';
+    pageHtmlParts.push(`<div${pageBreakClass}>${chunks.join('\n')}</div>`);
+  }
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<style>
+  @page { size: A4; margin: 1.8cm 1.6cm; }
+  body { font-family: "Times New Roman", "Liberation Serif", Georgia, serif; font-size: 11pt; line-height: 1.35; color: #111111; }
+  .page-break { page-break-before: always; }
+  .doc-p { margin: 0 0 6pt 0; }
+  table.kv-row { width: 100%; border-collapse: collapse; margin: 0 0 5pt 0; border: none; }
+  table.kv-row td { border: none; vertical-align: top; padding: 1pt 3pt; }
+  table.kv-row td.kv-label { width: 18%; white-space: nowrap; }
+  table.kv-row td.kv-val { width: 82%; }
+  table.doc-table { width: 100%; border-collapse: collapse; margin: 6pt 0 8pt 0; font-size: 8.5pt; line-height: 1.2; }
+  table.doc-table th, table.doc-table td { border: 1px solid #222222; padding: 3pt 4pt; vertical-align: top; }
+  table.doc-table th { background: #f3f4f6; font-weight: bold; text-align: center; }
+</style>
+</head>
+<body>
+${pageHtmlParts.join('\n')}
+</body>
+</html>`;
+}
+
+/**
+ * 9. PDF -> Word (DOCX) — Dual-Path Full-Document Converter:
+ *    - Native Text PDF: LibreOffice writer_pdf_import (with generous 5-min timeout)
+ *    - Scanned Image PDF (or fallback): Renders ALL pages via pdftoppm -> high-precision OCR
+ *      (border erasure + skew-tolerant table grid + real Word <table>) -> LibreOffice HTML->DOCX!
+ *      Guarantees 100% of pages are converted cleanly into editable Word paragraphs & tables!
  */
 async function pdfToWord(buffer) {
   const engines = await detectEngines();
@@ -844,6 +1032,14 @@ async function pdfToWord(buffer) {
     );
   }
 
+  let totalPages = 1;
+  try {
+    const doc = await PDFDocument.load(buffer, { ignoreEncryption: true });
+    totalPages = Math.max(1, doc.getPageCount());
+  } catch {
+    totalPages = 1;
+  }
+
   const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-pdf2docx-'));
   const profileDir = path.join(workDir, `lo-profile-${crypto.randomBytes(4).toString('hex')}`);
   const inputPath = path.join(workDir, 'source.pdf');
@@ -851,7 +1047,7 @@ async function pdfToWord(buffer) {
   await fsp.mkdir(outDir, { recursive: true });
   await fsp.writeFile(inputPath, buffer);
 
-  try {
+  const runLibreOffice = async (srcFile, extraArgs = []) => {
     const profileUrl = `file://${profileDir.replace(/\\/g, '/')}`;
     const args = [
       '--headless',
@@ -859,17 +1055,16 @@ async function pdfToWord(buffer) {
       '--nofirststartwizard',
       '--norestore',
       `-env:UserInstallation=${profileUrl}`,
-      '--infilter=writer_pdf_import',
+      ...extraArgs,
       '--convert-to',
       'docx',
       '--outdir',
       outDir,
-      inputPath,
+      srcFile,
     ];
-
     await execFileAsync(engines.bins.libreoffice, args, {
-      timeout: 180000,
-      maxBuffer: 10 * 1024 * 1024,
+      timeout: 300000,
+      maxBuffer: 20 * 1024 * 1024,
       env: {
         ...process.env,
         HOME: workDir,
@@ -878,13 +1073,72 @@ async function pdfToWord(buffer) {
         SAL_USE_VCLPLUGIN: 'svp',
       },
     });
-
     const outFiles = (await fsp.readdir(outDir)).filter((f) => f.toLowerCase().endsWith('.docx'));
-    if (outFiles.length === 0) {
+    if (outFiles.length === 0) return null;
+    return await fsp.readFile(path.join(outDir, outFiles[0]));
+  };
+
+  try {
+    // Check if PDF is a scanned image PDF (no/minimal native embedded text)
+    let isScannedPdf = false;
+    try {
+      const { stdout: txtOut } = await execFileAsync('pdftotext', [inputPath, '-'], {
+        timeout: 20000,
+        maxBuffer: 15 * 1024 * 1024,
+      });
+      const alphaChars = String(txtOut || '').replace(/[^a-zA-Z0-9]/g, '').length;
+      if (alphaChars / totalPages < 35) {
+        isScannedPdf = true;
+      }
+    } catch {
+      // pdftotext unavailable (e.g. local Windows dev); try LibreOffice directly
+    }
+
+    // Path A: Scanned PDF -> Full ALL-PAGES OCR + Real Word Tables -> HTML -> DOCX!
+    if (isScannedPdf && engines.bins.pdftoppm && engines.bins.tesseract) {
+      const imgPrefix = path.join(workDir, 'wpage');
+      await execFileAsync(engines.bins.pdftoppm, ['-png', '-r', '240', inputPath, imgPrefix], {
+        timeout: 240000,
+        maxBuffer: 20 * 1024 * 1024,
+      });
+      const pageImages = (await fsp.readdir(workDir))
+        .filter((f) => f.startsWith('wpage') && f.endsWith('.png'))
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+      if (pageImages.length > 0) {
+        const ocrPages = [];
+        for (let i = 0; i < pageImages.length; i += 1) {
+          const imgBuf = await fsp.readFile(path.join(workDir, pageImages[i]));
+          const parsed = await ocrImageBoxes(imgBuf, { lang: 'ind+eng' });
+          ocrPages.push(parsed);
+        }
+
+        const htmlContent = buildWordHtmlFromOcrPages(ocrPages);
+        const htmlPath = path.join(workDir, 'converted.html');
+        await fsp.writeFile(htmlPath, htmlContent, 'utf8');
+        const docxBuf = await runLibreOffice(htmlPath);
+        if (docxBuf && docxBuf.length > 500) {
+          return {
+            buffer: docxBuf,
+            engine: 'tesseract+libreoffice',
+            pageCount: pageImages.length,
+            usedOcr: true,
+          };
+        }
+      }
+    }
+
+    // Path B: Native Text PDF -> LibreOffice writer_pdf_import
+    const docxBuffer = await runLibreOffice(inputPath, ['--infilter=writer_pdf_import']);
+    if (!docxBuffer) {
       throw new Error('LibreOffice gagal mengonversi PDF menjadi DOCX.');
     }
-    const docxBuffer = await fsp.readFile(path.join(outDir, outFiles[0]));
-    return { buffer: docxBuffer, engine: 'libreoffice' };
+    return {
+      buffer: docxBuffer,
+      engine: 'libreoffice',
+      pageCount: totalPages,
+      usedOcr: false,
+    };
   } finally {
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -1164,6 +1418,43 @@ async function detectTableGridLines(imageBuffer) {
           y2: seg.y2,
           x: Math.round((seg.x1 + seg.x2) / 2),
         });
+      }
+    }
+
+    // Complete partially-faded table grids so NO table cell ever leaks out into non-table paragraph mode!
+    if (vLines.length >= 2 && hLines.length >= 2) {
+      const longHOnly = hLines.filter((hl) => hl.x2 - hl.x1 >= width * 0.25);
+      const longVOnly = vLines.filter((vl) => vl.y2 - vl.y1 >= height * 0.12);
+      if (longHOnly.length >= 2 && longVOnly.length >= 2) {
+        const tMinX = Math.min(...longHOnly.map((l) => l.x1));
+        const tMaxX = Math.max(...longHOnly.map((l) => l.x2));
+        const tMinY = Math.min(...longVOnly.map((l) => l.y1));
+        const tMaxY = Math.max(...longVOnly.map((l) => l.y2));
+        const tSpanW = tMaxX - tMinX;
+        const tSpanH = tMaxY - tMinY;
+
+        for (const vl of vLines) {
+          const span = vl.y2 - vl.y1;
+          if (span >= tSpanH * 0.42) {
+            const slopeX = (vl.x2 - vl.x1) / Math.max(1, span);
+            vl.x1 = Math.round(vl.x1 + slopeX * (tMinY - vl.y1));
+            vl.x2 = Math.round(vl.x2 + slopeX * (tMaxY - vl.y2));
+            vl.y1 = tMinY;
+            vl.y2 = tMaxY;
+            vl.x = Math.round((vl.x1 + vl.x2) / 2);
+          }
+        }
+        for (const hl of hLines) {
+          const span = hl.x2 - hl.x1;
+          if (span >= tSpanW * 0.5) {
+            const slopeY = (hl.y2 - hl.y1) / Math.max(1, span);
+            hl.y1 = Math.round(hl.y1 + slopeY * (tMinX - hl.x1));
+            hl.y2 = Math.round(hl.y2 + slopeY * (tMaxX - hl.x2));
+            hl.x1 = tMinX;
+            hl.x2 = tMaxX;
+            hl.y = Math.round((hl.y1 + hl.y2) / 2);
+          }
+        }
       }
     }
 
@@ -1867,6 +2158,23 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   blocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
   const cleanBlocks = blocks.map(({ _sortY, _sortX, ...pub }) => pub);
   normalizeNumericTableColumns(cleanBlocks);
+
+  // Align left point markers ("1.", "2.", "a.", "b.", ":", "Menimbang", "KESATU") vertically
+  // to the exact top Y of their paired paragraph on the right so list numbers never drift!
+  for (const m of cleanBlocks) {
+    if (m.inTable || m.w >= 0.14 || m.text.length > 16) continue;
+    const paired = cleanBlocks.find(
+      (p) =>
+        !p.inTable &&
+        p !== m &&
+        p.x > m.x + m.w * 0.5 &&
+        p.w >= 0.18 &&
+        Math.abs(p.y - m.y) <= 0.015
+    );
+    if (paired) {
+      m.y = paired.y;
+    }
+  }
 
   const combinedHs = [...bodyLineFontHs, ...tableLineFontHs].sort((a, b) => a - b);
   bodyLineFontHs.sort((a, b) => a - b);

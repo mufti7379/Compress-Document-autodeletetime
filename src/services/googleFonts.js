@@ -12,29 +12,33 @@ const BUILTIN_FONTS = new Set(['helvetica', 'times', 'courier', 'arial', 'times 
 
 const BOOKMAN_PATHS = {
   regular: [
-    '/usr/share/fonts/opentype/urw-base35/URWBookman-Light.otf',
     '/usr/share/fonts/truetype/urw-base35/URWBookman-Light.ttf',
     'C:\\Windows\\Fonts\\BOOKOS.TTF',
     'C:\\Windows\\Fonts\\bookos.ttf',
   ],
   bold: [
-    '/usr/share/fonts/opentype/urw-base35/URWBookman-Demi.otf',
     '/usr/share/fonts/truetype/urw-base35/URWBookman-Demi.ttf',
     'C:\\Windows\\Fonts\\BOOKOSB.TTF',
     'C:\\Windows\\Fonts\\bookosb.ttf',
   ],
   italic: [
-    '/usr/share/fonts/opentype/urw-base35/URWBookman-LightItalic.otf',
     '/usr/share/fonts/truetype/urw-base35/URWBookman-LightItalic.ttf',
     'C:\\Windows\\Fonts\\BOOKOSI.TTF',
     'C:\\Windows\\Fonts\\bookosi.ttf',
   ],
   boldItalic: [
-    '/usr/share/fonts/opentype/urw-base35/URWBookman-DemiItalic.otf',
     '/usr/share/fonts/truetype/urw-base35/URWBookman-DemiItalic.ttf',
     'C:\\Windows\\Fonts\\BOOKOSBI.TTF',
     'C:\\Windows\\Fonts\\bookosbi.ttf',
   ],
+};
+
+// Local TrueType (.ttf ONLY — never CFF .otf!) fallback serif fonts installed in Docker
+const LOCAL_SERIF_TTF_FALLBACKS = {
+  regular: ['/usr/share/fonts/truetype/crosextra/Caladea-Regular.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf'],
+  bold: ['/usr/share/fonts/truetype/crosextra/Caladea-Bold.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSerif-Bold.ttf'],
+  italic: ['/usr/share/fonts/truetype/crosextra/Caladea-Italic.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSerif-Italic.ttf'],
+  boldItalic: ['/usr/share/fonts/truetype/crosextra/Caladea-BoldItalic.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf'],
 };
 
 function isBookmanFamily(name) {
@@ -75,7 +79,12 @@ function findLocalBookmanFontPath({ bold = false, italic = false } = {}) {
         encoding: 'utf8',
         timeout: 2000,
       }).trim();
-      if (matched && /bookman|c059|b018/i.test(path.basename(matched)) && fs.existsSync(matched)) {
+      if (
+        matched &&
+        matched.toLowerCase().endsWith('.ttf') &&
+        /bookman|c059|b018/i.test(path.basename(matched)) &&
+        fs.existsSync(matched)
+      ) {
         bookmanPathCache.set(variant, matched);
         return matched;
       }
@@ -103,8 +112,9 @@ function isBuiltinFont(name) {
 function isValidTtfOrOtf(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 100) return false;
   const sig = buf.subarray(0, 4).toString('hex');
-  // TrueType: 00010000 or 'true' (74727565) or OpenType CFF 'OTTO' (4f54544f)
-  return sig === '00010000' || sig === '74727565' || sig === '4f54544f';
+  // Strictly accept TrueType (.ttf: 00010000 or 'true' 74727565) ONLY!
+  // Reject OpenType CFF ('OTTO' 4f54544f) because pdf-lib fontkit subsetting breaks glyph spacing on CFF .otf!
+  return sig === '00010000' || sig === '74727565';
 }
 
 async function fetchCssTtfUrl(family, { bold = false, italic = false, timeoutMs = 6000 } = {}) {
@@ -195,6 +205,23 @@ async function fetchGoogleFontTtf(familyName, { bold = false, italic = false } =
   try {
     const ttfUrl = await fetchCssTtfUrl(fetchFamily, { bold, italic });
     if (!ttfUrl) {
+      // Offline fallback for Bookman/Serif: use local TrueType Caladea / Liberation Serif if available
+      if (isBookmanFamily(family)) {
+        const variant = bold && italic ? 'boldItalic' : bold ? 'bold' : italic ? 'italic' : 'regular';
+        for (const p of [...(LOCAL_SERIF_TTF_FALLBACKS[variant] || []), ...LOCAL_SERIF_TTF_FALLBACKS.regular]) {
+          try {
+            if (fs.existsSync(p)) {
+              const fbBuf = await fsp.readFile(p);
+              if (isValidTtfOrOtf(fbBuf)) {
+                memoryCache.set(key, fbBuf);
+                return fbBuf;
+              }
+            }
+          } catch {
+            // Try next
+          }
+        }
+      }
       memoryCache.set(key, null);
       return null;
     }

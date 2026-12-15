@@ -475,7 +475,7 @@ function createPdfToolsRouter({ storage, upload, config, db, authMiddleware }) {
     try {
       if (!req.file) return res.status(400).json({ error: 'Unggah 1 file PDF terlebih dahulu.' });
       if (!checkUpload(req, res)) return;
-      const { buffer } = await pdfTools.pdfToWord(req.file.buffer);
+      const { buffer, pageCount, usedOcr } = await pdfTools.pdfToWord(req.file.buffer);
       const sourceBase = storage.sanitizeBaseName(req.file.originalname);
       const result = await persistOutputs(storage, [
         {
@@ -483,7 +483,10 @@ function createPdfToolsRouter({ storage, upload, config, db, authMiddleware }) {
           baseName: sourceBase,
           extension: '.docx',
           mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          detail: 'Dikonversi ke Microsoft Word (.docx)',
+          pageCount: pageCount || null,
+          detail: usedOcr
+            ? `Dikonversi ke Word (.docx · ${pageCount} hal. via OCR Tabel & Teks)`
+            : `Dikonversi ke Microsoft Word (.docx${pageCount ? ` · ${pageCount} hal.` : ''})`,
         },
       ]);
       await logUsage(req, 'pdf-to-word', [req.file]);
