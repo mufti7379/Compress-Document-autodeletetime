@@ -1048,6 +1048,9 @@ const state = {
   zoom: 1.1,
   pageWidthPx: 0,
   pageHeightPx: 0,
+  pageWidthCm: 21.0,
+  pageHeightCm: 29.7,
+  showRulers: true,
 
   activeTool: 'edit-text',
   editingAnnId: null,
@@ -1108,6 +1111,7 @@ const els = {
   ocrAllBtn: document.getElementById('edOcrAllBtn'),
   applyFontAllBtn: document.getElementById('edApplyFontAllBtn'),
   tidyPageBtn: document.getElementById('edTidyPageBtn'),
+  rulerToggleBtn: document.getElementById('edRulerToggleBtn'),
   textRotateInput: document.getElementById('edTextRotateInput'),
 
   toolBtns: document.querySelectorAll('[data-ed-tool]'),
@@ -1131,6 +1135,9 @@ const els = {
   viewport: document.getElementById('edViewport'),
   emptyState: document.getElementById('edEmptyState'),
   stageWrap: document.getElementById('edStageWrap'),
+  rulerH: document.getElementById('edRulerH'),
+  rulerV: document.getElementById('edRulerV'),
+  snapGuides: document.getElementById('edSnapGuides'),
   pageContainer: document.getElementById('edPageContainer'),
   pdfCanvas: document.getElementById('edPdfCanvas'),
   pdfTextLayer: document.getElementById('edPdfTextLayer'),
@@ -1413,6 +1420,11 @@ async function renderActivePage() {
 
   const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
   const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
+  const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
+  // Convert PDF points (72 pt = 1 inch = 2.54 cm) to real paper cm (e.g. A4 = 21.0 × 29.7 cm)
+  state.pageWidthCm = Math.max(5, (baseVp.width / 72) * 2.54);
+  state.pageHeightCm = Math.max(5, (baseVp.height / 72) * 2.54);
+
   const viewport = pdfPage.getViewport({ scale: state.zoom, rotation: totalRot });
   const dpr = Math.min(2, window.devicePixelRatio || 1);
 
@@ -1421,6 +1433,7 @@ async function renderActivePage() {
 
   els.pageContainer.style.width = `${state.pageWidthPx}px`;
   els.pageContainer.style.height = `${state.pageHeightPx}px`;
+  renderRulers();
 
   els.pdfCanvas.width = Math.round(viewport.width * dpr);
   els.pdfCanvas.height = Math.round(viewport.height * dpr);
@@ -2192,6 +2205,202 @@ async function renderThumbnails() {
   }
 }
 
+function renderRulers(activeAnn = null) {
+  if (!els.stageWrap) return;
+  els.stageWrap.classList.toggle('show-rulers', Boolean(state.showRulers));
+  if (!state.showRulers || !els.rulerH || !els.rulerV || !state.pageWidthPx || !state.pageHeightPx) {
+    return;
+  }
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const wPx = state.pageWidthPx;
+  const hPx = state.pageHeightPx;
+  const wCm = state.pageWidthCm || 21.0;
+  const hCm = state.pageHeightCm || 29.7;
+  const rulerThick = 24;
+
+  // Determine selected annotation span to highlight on rulers (just like Microsoft Word!)
+  const target =
+    activeAnn ||
+    (state.selectedId ? state.annotations.find((a) => a.id === state.selectedId) : null);
+  let hlX0 = null; let hlX1 = null; let hlY0 = null; let hlY1 = null;
+  if (target && target.type === 'text') {
+    const domEl = els.overlayLayer.querySelector(`.ed-ann[data-ann-id="${target.id}"]`);
+    const bw = target.bgW || (domEl ? domEl.offsetWidth / Math.max(1, wPx) : 0.2);
+    const bh = target.bgH || (domEl ? domEl.offsetHeight / Math.max(1, hPx) : 0.03);
+    hlX0 = clamp01(target.x) * wPx;
+    hlX1 = clamp01(target.x + bw) * wPx;
+    hlY0 = clamp01(target.y) * hPx;
+    hlY1 = clamp01(target.y + bh) * hPx;
+  }
+
+  // 1. Horizontal Ruler (top)
+  els.rulerH.width = Math.round(wPx * dpr);
+  els.rulerH.height = Math.round(rulerThick * dpr);
+  els.rulerH.style.width = `${wPx}px`;
+  els.rulerH.style.height = `${rulerThick}px`;
+  const hCtx = els.rulerH.getContext('2d');
+  hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hCtx.fillStyle = '#f8fafc';
+  hCtx.fillRect(0, 0, wPx, rulerThick);
+
+  if (hlX0 !== null && hlX1 !== null) {
+    hCtx.fillStyle = 'rgba(79, 70, 229, 0.16)';
+    hCtx.fillRect(hlX0, 0, Math.max(2, hlX1 - hlX0), rulerThick);
+    hCtx.fillStyle = '#4f46e5';
+    hCtx.fillRect(hlX0, 0, 2, rulerThick);
+    hCtx.fillRect(Math.max(hlX0, hlX1 - 2), 0, 2, rulerThick);
+  }
+
+  const pxPerCmX = wPx / wCm;
+  const subStepsX = pxPerCmX >= 36 ? 4 : 2;
+  hCtx.strokeStyle = '#94a3b8';
+  hCtx.fillStyle = '#475569';
+  hCtx.font = '600 9px system-ui, -apple-system, sans-serif';
+  hCtx.textAlign = 'center';
+  hCtx.textBaseline = 'top';
+  hCtx.lineWidth = 1;
+
+  for (let i = 0; i <= Math.floor(wCm * subStepsX); i += 1) {
+    const cm = i / subStepsX;
+    const x = Math.round(cm * pxPerCmX) + 0.5;
+    const isWhole = i % subStepsX === 0;
+    const isHalf = subStepsX === 4 && i % 2 === 0 && !isWhole;
+    const tickH = isWhole ? 11 : isHalf ? 7 : 4;
+    hCtx.beginPath();
+    hCtx.moveTo(x, rulerThick);
+    hCtx.lineTo(x, rulerThick - tickH);
+    hCtx.stroke();
+    if (isWhole && cm > 0 && cm < wCm - 0.35) {
+      hCtx.fillText(String(Math.round(cm)), x, 2);
+    }
+  }
+
+  // 2. Vertical Ruler (left)
+  els.rulerV.width = Math.round(rulerThick * dpr);
+  els.rulerV.height = Math.round(hPx * dpr);
+  els.rulerV.style.width = `${rulerThick}px`;
+  els.rulerV.style.height = `${hPx}px`;
+  const vCtx = els.rulerV.getContext('2d');
+  vCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  vCtx.fillStyle = '#f8fafc';
+  vCtx.fillRect(0, 0, rulerThick, hPx);
+
+  if (hlY0 !== null && hlY1 !== null) {
+    vCtx.fillStyle = 'rgba(79, 70, 229, 0.16)';
+    vCtx.fillRect(0, hlY0, rulerThick, Math.max(2, hlY1 - hlY0));
+    vCtx.fillStyle = '#4f46e5';
+    vCtx.fillRect(0, hlY0, rulerThick, 2);
+  }
+
+  const pxPerCmY = hPx / hCm;
+  const subStepsY = pxPerCmY >= 36 ? 4 : 2;
+  vCtx.strokeStyle = '#94a3b8';
+  vCtx.fillStyle = '#475569';
+  vCtx.font = '600 9px system-ui, -apple-system, sans-serif';
+  vCtx.textAlign = 'center';
+  vCtx.textBaseline = 'middle';
+  vCtx.lineWidth = 1;
+
+  for (let i = 0; i <= Math.floor(hCm * subStepsY); i += 1) {
+    const cm = i / subStepsY;
+    const y = Math.round(cm * pxPerCmY) + 0.5;
+    const isWhole = i % subStepsY === 0;
+    const isHalf = subStepsY === 4 && i % 2 === 0 && !isWhole;
+    const tickW = isWhole ? 10 : isHalf ? 6 : 4;
+    vCtx.beginPath();
+    vCtx.moveTo(rulerThick, y);
+    vCtx.lineTo(rulerThick - tickW, y);
+    vCtx.stroke();
+    if (isWhole && cm > 0 && cm < hCm - 0.35) {
+      vCtx.save();
+      vCtx.translate(8, y);
+      vCtx.rotate(-Math.PI / 2);
+      vCtx.fillText(String(Math.round(cm)), 0, 0);
+      vCtx.restore();
+    }
+  }
+}
+
+function clearSnapGuides() {
+  if (els.snapGuides) els.snapGuides.innerHTML = '';
+}
+
+function showSnapGuides({ vGuides = [], hGuides = [], pillText = '', pillX = 0.5, pillY = 0.05 }) {
+  if (!els.snapGuides) return;
+  els.snapGuides.innerHTML = '';
+  for (const gx of vGuides) {
+    const ln = document.createElement('div');
+    ln.className = 'ed-guide-line-v';
+    ln.style.left = `${gx * 100}%`;
+    els.snapGuides.appendChild(ln);
+  }
+  for (const gy of hGuides) {
+    const ln = document.createElement('div');
+    ln.className = 'ed-guide-line-h';
+    ln.style.top = `${gy * 100}%`;
+    els.snapGuides.appendChild(ln);
+  }
+  if (pillText) {
+    const pill = document.createElement('div');
+    pill.className = 'ed-guide-pill';
+    pill.textContent = pillText;
+    pill.style.left = `${Math.max(12, Math.min(88, pillX * 100))}%`;
+    pill.style.top = `${Math.max(4, Math.min(96, pillY * 100))}%`;
+    els.snapGuides.appendChild(pill);
+  }
+}
+
+function collectPageSnapTargets(excludeId) {
+  const curPageId = state.pages[state.currentPageIdx]?.id;
+  const vTargets = [{ x: 0.5, label: 'Tengah Kertas' }];
+  const hTargets = [];
+  if (!curPageId) return { vTargets, hTargets };
+
+  for (const a of state.annotations) {
+    if (a.pageId !== curPageId || a.id === excludeId || a.type !== 'text') continue;
+    const dom = els.overlayLayer.querySelector(`.ed-ann[data-ann-id="${a.id}"]`);
+    const aw = a.bgW || (dom ? dom.offsetWidth / Math.max(1, state.pageWidthPx) : 0);
+    vTargets.push({ x: a.x, label: 'Lurus Kiri' });
+    if (aw > 0.04) {
+      vTargets.push({ x: a.x + aw, label: 'Lurus Kanan' });
+      vTargets.push({ x: a.x + aw / 2, label: 'Tengah Paragraf' });
+    }
+    hTargets.push({ y: a.y, label: 'Sejajar Atas' });
+  }
+  return { vTargets, hTargets };
+}
+
+function alignAnnotationToNearestParagraph(ann) {
+  if (!ann || ann.type !== 'text') return;
+  const curPageId = state.pages[state.currentPageIdx]?.id;
+  const peers = state.annotations.filter(
+    (a) =>
+      a.pageId === curPageId &&
+      a.id !== ann.id &&
+      a.type === 'text' &&
+      !a.inTable &&
+      (a.bgW || 0) >= 0.18
+  );
+  if (peers.length === 0) {
+    showToast('Belum ada paragraf lain di halaman ini untuk diluruskan.', 'error');
+    return;
+  }
+  // Pick closest vertical neighbor paragraph
+  peers.sort((a, b) => Math.abs(a.y - ann.y) - Math.abs(b.y - ann.y));
+  const ref = peers[0];
+  ann.x = ref.x;
+  if (ann.isParagraph && ref.bgW && ref.bgW >= 0.2) {
+    ann.bgW = ref.bgW;
+  }
+  fitAnnotationToPageBounds(ann);
+  pushHistory();
+  renderAnnotations();
+  renderRulers(ann);
+  const cmX = (ann.x * state.pageWidthCm).toFixed(1);
+  showToast(`Paragraf diluruskan di X = ${cmX} cm (sejajar paragraf terdekat)!`, 'success');
+}
+
 function highlightActiveThumb() {
   els.thumbList.querySelectorAll('.ed-thumb-item').forEach((el) => {
     el.classList.toggle('active', Number(el.dataset.idx) === state.currentPageIdx);
@@ -2347,6 +2556,10 @@ function renderAnnotations() {
         openFloatingTextEditor(ann, { isNew: false });
       });
       el.addEventListener('click', (e) => {
+        if (el.dataset.justDragged === '1') {
+          delete el.dataset.justDragged;
+          return;
+        }
         if (state.activeTool === 'edit-text') {
           e.stopPropagation();
           openFloatingTextEditor(ann, { isNew: false });
@@ -2369,6 +2582,7 @@ function renderAnnotations() {
     const activeAnn = list.find((a) => a.id === state.editingAnnId);
     if (activeAnn) mountFloatingTextEditorDom(activeAnn);
   }
+  renderRulers();
 }
 
 function attachSelectionChrome(el, ann) {
@@ -2386,6 +2600,16 @@ function attachSelectionChrome(el, ann) {
       openFloatingTextEditor(ann, { isNew: false });
     });
     actions.appendChild(editBtn);
+
+    const alignParBtn = document.createElement('button');
+    alignParBtn.type = 'button';
+    alignParBtn.textContent = '⫯ Luruskan';
+    alignParBtn.title = 'Luruskan tepi kiri kotak teks ini dengan paragraf terdekat di atas/bawahnya';
+    alignParBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      alignAnnotationToNearestParagraph(ann);
+    });
+    actions.appendChild(alignParBtn);
   }
 
   const delBtn = document.createElement('button');
@@ -2414,8 +2638,16 @@ function attachSelectionChrome(el, ann) {
     }
   }
 
-  // Interactive visual rotation handle (drag to tilt/rotate text freely!)
+  // Interactive visual rotation handle + left/right width handles for text paragraphs!
   if (ann.type === 'text') {
+    for (const side of ['w', 'e']) {
+      const h = document.createElement('div');
+      h.className = `ed-resize-handle h-${side}`;
+      h.title = 'Tarik untuk mengubah lebar kolom paragraf (luruskan tepi kiri/kanan)';
+      h.addEventListener('mousedown', (e) => startResizeTextWidth(e, ann, el, side));
+      el.appendChild(h);
+    }
+
     const rotHandle = document.createElement('div');
     rotHandle.className = 'ed-rotate-handle';
     rotHandle.textContent = '↻';
@@ -2423,6 +2655,88 @@ function attachSelectionChrome(el, ann) {
     rotHandle.addEventListener('mousedown', (e) => startRotateAnn(e, ann, el));
     el.appendChild(rotHandle);
   }
+}
+
+function startResizeTextWidth(e, ann, el, side = 'e') {
+  e.preventDefault();
+  e.stopPropagation();
+  const startX = e.clientX;
+  const origX = ann.x;
+  const origW = ann.bgW || el.offsetWidth / Math.max(1, state.pageWidthPx);
+  const { vTargets } = collectPageSnapTargets(ann.id);
+  const tolX = 7 / Math.max(200, state.pageWidthPx);
+  let resized = false;
+
+  const onMove = (ev) => {
+    const rect = els.overlayLayer.getBoundingClientRect();
+    const dx = (ev.clientX - startX) / Math.max(1, rect.width);
+    resized = true;
+
+    let nx = origX;
+    let nw = origW;
+    const vGuides = [];
+    let snapLabel = '';
+
+    if (side === 'e') {
+      let rightEdge = Math.max(origX + 0.05, Math.min(0.98, origX + origW + dx));
+      if (!ev.altKey) {
+        for (const t of vTargets) {
+          if (Math.abs(rightEdge - t.x) <= tolX) {
+            rightEdge = t.x;
+            vGuides.push(t.x);
+            snapLabel = t.label;
+            break;
+          }
+        }
+      }
+      nw = Math.max(0.05, rightEdge - origX);
+    } else {
+      const rightEdge = origX + origW;
+      let leftEdge = Math.max(0.015, Math.min(rightEdge - 0.05, origX + dx));
+      if (!ev.altKey) {
+        for (const t of vTargets) {
+          if (Math.abs(leftEdge - t.x) <= tolX) {
+            leftEdge = t.x;
+            vGuides.push(t.x);
+            snapLabel = t.label;
+            break;
+          }
+        }
+      }
+      nx = leftEdge;
+      nw = Math.max(0.05, rightEdge - leftEdge);
+    }
+
+    ann.x = nx;
+    ann.bgW = nw;
+    ann.isParagraph = true;
+    el.classList.add('is-paragraph');
+    el.style.left = `${nx * 100}%`;
+    el.style.width = `${nw * state.pageWidthPx}px`;
+
+    const cmL = (nx * state.pageWidthCm).toFixed(1);
+    const cmW = (nw * state.pageWidthCm).toFixed(1);
+    showSnapGuides({
+      vGuides,
+      pillText: `X: ${cmL} cm · L: ${cmW} cm${snapLabel ? ` · ${snapLabel}` : ''}`,
+      pillX: nx + nw / 2,
+      pillY: ann.y,
+    });
+    renderRulers(ann);
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    clearSnapGuides();
+    if (resized) {
+      pushHistory();
+      renderAnnotations();
+    }
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
 }
 
 function startRotateAnn(e, ann, el) {
@@ -2740,10 +3054,16 @@ function selectAnnotationInPlace(ann, el) {
   el.classList.add('selected');
   attachSelectionChrome(el, ann);
   syncUiState();
+  renderRulers(ann);
 }
 
 function onAnnMouseDown(e, ann, el) {
-  if (state.activeTool !== 'select' && state.activeTool !== 'text') return;
+  // Allow dragging text boxes in BOTH Edit-Text mode (drag >= 5px moves, quick click edits!) AND Select/Text mode!
+  const canDragHere =
+    state.activeTool === 'select' ||
+    state.activeTool === 'text' ||
+    (state.activeTool === 'edit-text' && ann.type === 'text');
+  if (!canDragHere) return;
   if (e.button !== 0) return;
   e.stopPropagation();
 
@@ -2756,17 +3076,18 @@ function onAnnMouseDown(e, ann, el) {
   const startX = e.clientX;
   const startY = e.clientY;
   const orig = JSON.parse(JSON.stringify(ann));
-  const origLeftPct = parseFloat(el.style.left) || 0;
-  const origTopPct = parseFloat(el.style.top) || 0;
-  const boxW = ann.w || (el.offsetWidth / Math.max(1, els.overlayLayer.clientWidth));
-  const boxH = ann.h || (el.offsetHeight / Math.max(1, els.overlayLayer.clientHeight));
+  const boxW = ann.w || ann.bgW || (el.offsetWidth / Math.max(1, els.overlayLayer.clientWidth));
+  const boxH = ann.h || ann.bgH || (el.offsetHeight / Math.max(1, els.overlayLayer.clientHeight));
+  const { vTargets, hTargets } = collectPageSnapTargets(ann.id);
+  const tolX = 7 / Math.max(200, state.pageWidthPx);
+  const tolY = 6 / Math.max(200, state.pageHeightPx);
   let moved = false;
 
   const onMove = (ev) => {
     const rect = els.overlayLayer.getBoundingClientRect();
     const dx = (ev.clientX - startX) / Math.max(1, rect.width);
     const dy = (ev.clientY - startY) / Math.max(1, rect.height);
-    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 5) return;
     moved = true;
 
     if (ann.type === 'draw') {
@@ -2791,18 +3112,86 @@ function onAnnMouseDown(e, ann, el) {
     } else {
       const maxX = Math.max(0, 1 - Math.min(0.98, boxW));
       const maxY = Math.max(0, 1 - Math.min(0.98, boxH));
-      ann.x = Math.max(0, Math.min(maxX, orig.x + dx));
-      ann.y = Math.max(0, Math.min(maxY, orig.y + dy));
+      let nx = Math.max(0, Math.min(maxX, orig.x + dx));
+      let ny = Math.max(0, Math.min(maxY, orig.y + dy));
+
+      // Smart Magnetic Snap Alignment to neighboring paragraphs & page center (hold Alt to disable snap)
+      const vGuides = [];
+      const hGuides = [];
+      let snapNote = '';
+
+      if (!ev.altKey) {
+        let bestDx = tolX + 1;
+        let snapX = nx;
+        let snapVGuide = null;
+        let vLbl = '';
+        for (const t of vTargets) {
+          // Snap left edge
+          const dLeft = Math.abs(nx - t.x);
+          if (dLeft <= tolX && dLeft < bestDx) {
+            bestDx = dLeft; snapX = t.x; snapVGuide = t.x; vLbl = t.label;
+          }
+          // Snap right edge
+          const dRight = Math.abs(nx + boxW - t.x);
+          if (dRight <= tolX && dRight < bestDx) {
+            bestDx = dRight; snapX = t.x - boxW; snapVGuide = t.x; vLbl = t.label;
+          }
+          // Snap horizontal center
+          const dMid = Math.abs(nx + boxW / 2 - t.x);
+          if (dMid <= tolX && dMid < bestDx) {
+            bestDx = dMid; snapX = t.x - boxW / 2; snapVGuide = t.x; vLbl = t.label;
+          }
+        }
+        if (snapVGuide !== null) {
+          nx = Math.max(0, Math.min(maxX, snapX));
+          vGuides.push(snapVGuide);
+          snapNote = vLbl;
+        }
+
+        let bestDy = tolY + 1;
+        let snapY = ny;
+        let snapHGuide = null;
+        for (const t of hTargets) {
+          const dTop = Math.abs(ny - t.y);
+          if (dTop <= tolY && dTop < bestDy) {
+            bestDy = dTop; snapY = t.y; snapHGuide = t.y;
+          }
+        }
+        if (snapHGuide !== null) {
+          ny = Math.max(0, Math.min(maxY, snapY));
+          hGuides.push(snapHGuide);
+        }
+      }
+
+      ann.x = nx;
+      ann.y = ny;
+      if (ann.inTable) {
+        ann.cellX = nx;
+        ann.cellY = ny;
+      }
       // Smooth 60fps in-place DOM move without wiping innerHTML
       el.style.left = `${ann.x * 100}%`;
       el.style.top = `${ann.y * 100}%`;
+
+      const cmX = (ann.x * state.pageWidthCm).toFixed(1);
+      const cmY = (ann.y * state.pageHeightCm).toFixed(1);
+      showSnapGuides({
+        vGuides,
+        hGuides,
+        pillText: `X: ${cmX} cm · Y: ${cmY} cm${snapNote ? ` · ${snapNote}` : ''}`,
+        pillX: ann.x + boxW / 2,
+        pillY: ann.y,
+      });
+      renderRulers(ann);
     }
   };
 
   const onUp = () => {
     window.removeEventListener('mousemove', onMove);
     window.removeEventListener('mouseup', onUp);
+    clearSnapGuides();
     if (moved) {
+      el.dataset.justDragged = '1';
       pushHistory();
       renderAnnotations();
     }
@@ -3576,6 +3965,13 @@ if (els.applyFontAllBtn) {
 if (els.tidyPageBtn) {
   els.tidyPageBtn.addEventListener('click', tidyActivePageAnnotations);
 }
+if (els.rulerToggleBtn) {
+  els.rulerToggleBtn.addEventListener('click', () => {
+    state.showRulers = !state.showRulers;
+    els.rulerToggleBtn.classList.toggle('active', state.showRulers);
+    renderRulers();
+  });
+}
 if (els.textRotateInput) {
   els.textRotateInput.addEventListener('input', () => {
     const deg = Math.max(-180, Math.min(180, Number(els.textRotateInput.value) || 0));
@@ -3732,6 +4128,26 @@ window.addEventListener('keydown', (e) => {
     state.selectedId = null;
     pushHistory();
     renderAnnotations();
+  } else if (
+    ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) &&
+    !editingText &&
+    state.selectedId
+  ) {
+    const ann = state.annotations.find((a) => a.id === state.selectedId);
+    if (ann && typeof ann.x === 'number' && typeof ann.y === 'number') {
+      e.preventDefault();
+      const stepPx = e.shiftKey ? 10 : 1;
+      const dx = (e.key === 'ArrowRight' ? stepPx : e.key === 'ArrowLeft' ? -stepPx : 0) / Math.max(100, state.pageWidthPx);
+      const dy = (e.key === 'ArrowDown' ? stepPx : e.key === 'ArrowUp' ? -stepPx : 0) / Math.max(100, state.pageHeightPx);
+      ann.x = clamp01(ann.x + dx);
+      ann.y = clamp01(ann.y + dy);
+      if (ann.inTable) {
+        ann.cellX = ann.x;
+        ann.cellY = ann.y;
+      }
+      renderAnnotations();
+      renderRulers(ann);
+    }
   }
 });
 

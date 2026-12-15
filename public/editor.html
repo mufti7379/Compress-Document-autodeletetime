@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261215-6" />
+  <link rel="stylesheet" href="/editor.css?v=20261215-7" />
 </head>
 <body>
   <div class="ed-app">
@@ -197,6 +197,7 @@
             <button id="edRedoBtn" type="button" class="ed-mini-btn" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
             <button id="edApplyFontAllBtn" type="button" class="ed-mini-btn" title="Terapkan jenis font terpilih ke seluruh teks di halaman ini" disabled>🎨 Samakan Font</button>
             <button id="edTidyPageBtn" type="button" class="ed-mini-btn" title="Rapikan posisi, lebar &amp; margin semua teks di halaman agar pas dengan kertas PDF" disabled>📐 Rapikan</button>
+            <button id="edRulerToggleBtn" type="button" class="ed-mini-btn active" title="Tampilkan / sembunyikan penggaris ukuran (cm) seperti Word">📏 Penggaris</button>
             <button id="edDeleteObjBtn" type="button" class="ed-mini-btn ed-danger" title="Hapus elemen terpilih (Delete)" disabled>🗑 Hapus</button>
           </div>
         </div>
@@ -292,12 +293,16 @@
           </div>
         </div>
 
-        <!-- Active Page Stage -->
-        <div id="edStageWrap" class="ed-stage-wrap hidden">
+        <!-- Active Page Stage with Word-style cm Rulers -->
+        <div id="edStageWrap" class="ed-stage-wrap hidden show-rulers">
+          <div id="edRulerCorner" class="ed-ruler-corner" title="Penggaris ukuran kertas dalam sentimeter (cm)">cm</div>
+          <canvas id="edRulerH" class="ed-ruler-h"></canvas>
+          <canvas id="edRulerV" class="ed-ruler-v"></canvas>
           <div id="edPageContainer" class="ed-page-container">
             <canvas id="edPdfCanvas" class="ed-pdf-canvas"></canvas>
             <div id="edPdfTextLayer" class="ed-pdf-text-layer"></div>
             <svg id="edVectorLayer" class="ed-vector-layer" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+            <div id="edSnapGuides" class="ed-snap-guides"></div>
             <div id="edOverlayLayer" class="ed-overlay-layer"></div>
           </div>
         </div>
@@ -386,6 +391,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-11"></script>
+  <script type="module" src="/editor.js?v=20261215-12"></script>
 </body>
 </html>
