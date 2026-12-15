@@ -1412,16 +1412,18 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         6,
         Math.min(96, Number(ann.fontSizeRatio ? ann.fontSizeRatio * dispH : ann.fontSize || 14))
       );
-      const lineHeight = fontSize * 1.25;
+      const lineHeight = fontSize * 1.15;
       const lines = cleanText.split('\n');
       const textColor = parseHexColorRgb(ann.color || '#0f172a', [0.06, 0.09, 0.16]);
+      const align = ann.align === 'center' || ann.align === 'right' ? ann.align : 'left';
+      const lineWidths = lines.map((ln) => font.widthOfTextAtSize(ln || ' ', fontSize));
+      const maxLineW = Math.max(...lineWidths, 1);
+      const textBoxW = (maxLineW + 6) / Math.max(1, dispW);
+      const textBoxH = (lines.length * lineHeight + 4) / Math.max(1, dispH);
+      const boxW = Math.max(textBoxW, Number(ann.bgW || 0));
+      const boxH = Math.max(textBoxH, Number(ann.bgH || 0));
 
       if (ann.bgColor && ann.bgColor !== 'transparent') {
-        const maxLineW = Math.max(...lines.map((ln) => font.widthOfTextAtSize(ln || ' ', fontSize)));
-        const textBoxW = (maxLineW + 10) / Math.max(1, dispW);
-        const textBoxH = (lines.length * lineHeight + 6) / Math.max(1, dispH);
-        const boxW = Math.max(textBoxW, Number(ann.bgW || 0));
-        const boxH = Math.max(textBoxH, Number(ann.bgH || 0));
         const bgRect = mapRect(
           Math.max(0, clamp01(ann.x) - 0.002),
           Math.max(0, clamp01(ann.y) - 0.002),
@@ -1439,8 +1441,15 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
       }
 
       for (let li = 0; li < lines.length; li += 1) {
+        const lineWRatio = lineWidths[li] / Math.max(1, dispW);
+        let lineXRatio = clamp01(ann.x);
+        if (align === 'center' && boxW > lineWRatio) {
+          lineXRatio = clamp01(ann.x + (boxW - lineWRatio) / 2);
+        } else if (align === 'right' && boxW > lineWRatio) {
+          lineXRatio = clamp01(ann.x + (boxW - lineWRatio));
+        }
         const lineYRatio = clamp01(ann.y) + ((li + 0.85) * lineHeight) / Math.max(1, dispH);
-        const pt = mapPt(ann.x, lineYRatio);
+        const pt = mapPt(lineXRatio, lineYRatio);
         page.drawText(lines[li], {
           x: pt.x,
           y: pt.y,

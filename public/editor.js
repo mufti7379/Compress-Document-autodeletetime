@@ -164,8 +164,8 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
     return fallback;
   }
 
-  // 1. Estimate paper background color from bright pixels (especially border rows/cols)
-  let bgR = 0; let bgG = 0; let bgB = 0; let bgCnt = 0;
+  // 1. Estimate paper background color from the BRIGHTEST border pixels (immune to letter anti-aliasing!)
+  const brightPixels = [];
   let minLuma = 255;
   for (let py = 0; py < h; py += 1) {
     for (let px = 0; px < w; px += 1) {
@@ -176,19 +176,35 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
       if (luma < minLuma) minLuma = luma;
       const isEdge = py <= 1 || py >= h - 2 || px <= 1 || px >= w - 2;
-      if (luma > 200 && (isEdge || luma > 225)) {
-        bgR += r; bgG += g; bgB += b; bgCnt += 1;
+      if (luma > 205 && (isEdge || luma > 235)) {
+        brightPixels.push({ r, g, b, luma });
       }
     }
   }
-  const avgBgR = bgCnt > 0 ? bgR / bgCnt : 255;
-  const avgBgG = bgCnt > 0 ? bgG / bgCnt : 255;
-  const avgBgB = bgCnt > 0 ? bgB / bgCnt : 255;
+  let avgBgR = 255; let avgBgG = 255; let avgBgB = 255;
+  if (brightPixels.length > 0) {
+    brightPixels.sort((a, b) => b.luma - a.luma);
+    const topCount = Math.max(1, Math.ceil(brightPixels.length * 0.3));
+    let sr = 0; let sg = 0; let sb = 0;
+    for (let i = 0; i < topCount; i += 1) {
+      sr += brightPixels[i].r;
+      sg += brightPixels[i].g;
+      sb += brightPixels[i].b;
+    }
+    avgBgR = sr / topCount;
+    avgBgG = sg / topCount;
+    avgBgB = sb / topCount;
+  }
   const bgLuma = 0.299 * avgBgR + 0.587 * avgBgG + 0.114 * avgBgB;
+  const bgChroma = Math.max(avgBgR, avgBgG, avgBgB) - Math.min(avgBgR, avgBgG, avgBgB);
+  // Snap near-pure white paper cleanly to #ffffff so no faint gray patch ever appears!
+  const finalBgColor =
+    bgLuma >= 240 && bgChroma <= 10 ? '#ffffff' : rgbToHex(avgBgR, avgBgG, avgBgB);
 
   if (bgLuma - minLuma < 28) return fallback;
-  const inkThreshold = bgLuma - Math.max(32, (bgLuma - minLuma) * 0.42);
-  const coreInkThreshold = minLuma + (bgLuma - minLuma) * 0.3;
+  // Inclusive threshold preserves top/bottom anti-aliased cap edges so detected font size isn't shrunk
+  const inkThreshold = bgLuma - Math.max(24, (bgLuma - minLuma) * 0.28);
+  const coreInkThreshold = minLuma + (bgLuma - minLuma) * 0.14;
 
   // 2. Find tight ink bounding box & sample true ink color
   let tightTop = h; let tightBottom = -1;
@@ -270,9 +286,20 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
   const scaleXDisp = state.pageWidthPx / Math.max(1, cw);
   const scaleYDisp = state.pageHeightPx / Math.max(1, ch);
 
+  let finalInkColor = '#111111';
+  if (inkColorCnt > 0) {
+    const ir = inkR / inkColorCnt;
+    const ig = inkG / inkColorCnt;
+    const ib = inkB / inkColorCnt;
+    const iLuma = 0.299 * ir + 0.587 * ig + 0.114 * ib;
+    const iChroma = Math.max(ir, ig, ib) - Math.min(ir, ig, ib);
+    // Keep neutral black document ink crisp & rich instead of washed-out gray
+    finalInkColor = iLuma <= 70 && iChroma <= 14 ? '#111111' : rgbToHex(ir, ig, ib);
+  }
+
   return {
-    bgColor: rgbToHex(avgBgR, avgBgG, avgBgB),
-    inkColor: inkColorCnt > 0 ? rgbToHex(inkR / inkColorCnt, inkG / inkColorCnt, inkB / inkColorCnt) : '#18181b',
+    bgColor: finalBgColor,
+    inkColor: finalInkColor,
     isBold,
     serifRatio,
     charAspect,
@@ -354,8 +381,14 @@ function computeMatchedTypography(blk, pageDominantFont) {
   // Determine exact em-size from tight ink height (cap-height vs ascender+descender!)
   const hasUpperOrTall = /[A-Z0-9bdfhklt()[\]\/]/.test(textStr);
   const hasDescender = /[gjpqy,;]/.test(textStr);
-  const heightCoverage =
-    hasUpperOrTall && hasDescender ? 0.89 : hasUpperOrTall ? 0.72 : 0.54;
+  const isAllCapsLine = textStr.length >= 3 && !/[a-z]/.test(textStr) && /[A-Z]/.test(textStr);
+  const heightCoverage = isAllCapsLine
+    ? 0.675
+    : hasUpperOrTall && hasDescender
+    ? 0.855
+    : hasUpperOrTall
+    ? 0.69
+    : 0.50;
 
   let fontPx = Math.max(9, blk.fontRatio * pageH);
   let adjY = blk.ny;
@@ -364,38 +397,44 @@ function computeMatchedTypography(blk, pageDominantFont) {
     const tightH = sample.tightBottomPx - sample.tightTopPx;
     const tightW = sample.tightRightPx - sample.tightLeftPx;
     const fromInkH = tightH / heightCoverage;
-    // Blend towards ink-derived em-size (prevents tiny OCR text!)
+    // Anchor firmly to ink-derived em-size so height matches neighboring lines!
     fontPx = Math.max(9, Math.min(pageH * 0.09, fromInkH));
 
-    // Fine-tune size against original rendered horizontal width (only for continuous phrases without huge justified gaps)
-    if (textStr.length >= 4 && tightW > 20) {
+    // Gentle horizontal calibration without shrinking height noticeably below neighboring lines
+    if (textStr.length >= 5 && tightW > 24) {
       const renderedW = measureTextWidthPx(textStr, chosenFamily, fontPx, sample.isBold, false);
-      if (renderedW > 10) {
+      if (renderedW > 12) {
         const ratio = tightW / renderedW;
-        // Clamp correction to sensible typographic bounds so justified lines don't over-inflate
-        if (ratio >= 0.78 && ratio <= 1.24) {
+        if (ratio >= 0.96 && ratio <= 1.12) {
           fontPx *= ratio;
-        } else if (ratio > 1.24 && ratio <= 1.5) {
-          fontPx *= 1.12;
-        } else if (ratio < 0.78 && ratio >= 0.6) {
-          fontPx *= 0.86;
+        } else if (ratio > 1.12 && ratio <= 1.35) {
+          fontPx *= 1.06;
+        } else if (ratio < 0.96 && ratio >= 0.72) {
+          fontPx *= Math.max(0.96, ratio);
         }
       }
     }
 
-    // Align top so the rendered glyphs sit directly on top of the original baseline
-    const topPad = fontPx * (hasUpperOrTall ? 0.17 : 0.34);
+    // Align top so rendered baseline sits squarely on the original baseline
+    const topPad = fontPx * (hasUpperOrTall ? 0.16 : 0.34);
     adjY = clamp01((sample.tightTopPx - topPad) / pageH);
   }
+
+  // Auto-detect centered headings/titles (e.g., "TENTANG", "MENTERI PENDAYAGUNAAN...")
+  const boxCenter = blk.nx + blk.nw / 2;
+  const isCenteredBlock =
+    Math.abs(boxCenter - 0.5) <= 0.042 && blk.nx >= 0.115 && blk.nx + blk.nw <= 0.885;
+  const align = isCenteredBlock ? 'center' : 'left';
 
   return {
     fontFamily: chosenFamily,
     fontSizeRatio: Math.max(0.009, Math.min(0.085, fontPx / pageH)),
     bold: blk.isOcr ? sample.isBold : false,
-    color: sample.valid ? sample.inkColor : '#18181b',
+    color: sample.valid ? sample.inkColor : '#111111',
     bgColor: sample.valid ? sample.bgColor : '#ffffff',
     y: adjY,
-    bgH: Math.max(blk.nh, (fontPx * 1.22) / pageH),
+    bgH: Math.max(blk.nh, (fontPx * 1.18) / pageH),
+    align,
   };
 }
 
@@ -974,6 +1013,7 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           bold: matched.bold,
           italic: false,
           bgColor: matched.bgColor,
+          align: matched.align,
         };
         state.annotations.push(ann);
         state.selectedId = ann.id;
@@ -1290,6 +1330,7 @@ function renderAnnotations() {
       el.style.color = ann.color || '#0f172a';
       el.style.fontWeight = ann.bold ? '700' : '400';
       el.style.fontStyle = ann.italic ? 'italic' : 'normal';
+      el.style.textAlign = ann.align || 'left';
       if (ann.bgColor && ann.bgColor !== 'transparent') {
         el.style.backgroundColor = ann.bgColor;
       }
@@ -1466,13 +1507,19 @@ function mountFloatingTextEditorDom(ann) {
   boldBtn.textContent = 'B';
   boldBtn.title = 'Tebal (Bold)';
 
+  const alignBtn = document.createElement('button');
+  alignBtn.type = 'button';
+  const alignLabel = (al) => (al === 'center' ? '⬌ Tengah' : al === 'right' ? '⇥ Kanan' : '⇤ Kiri');
+  alignBtn.textContent = alignLabel(ann.align || 'left');
+  alignBtn.title = 'Ubah perataan teks (Kiri / Tengah / Kanan)';
+
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
   delBtn.className = 'ed-float-del';
   delBtn.textContent = '🗑';
   delBtn.title = 'Hapus teks';
 
-  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, delBtn);
+  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, alignBtn, delBtn);
 
   const ta = document.createElement('textarea');
   ta.className = 'ed-float-textarea';
@@ -1484,6 +1531,10 @@ function mountFloatingTextEditorDom(ann) {
   ta.style.color = ann.color || '#0f172a';
   ta.style.fontWeight = ann.bold ? '700' : '400';
   ta.style.fontStyle = ann.italic ? 'italic' : 'normal';
+  ta.style.textAlign = ann.align || 'left';
+  if (ann.bgColor && ann.bgColor !== 'transparent') {
+    ta.style.backgroundColor = ann.bgColor;
+  }
   ta.rows = Math.max(1, (ann.text || '').split('\n').length);
 
   const finalize = (saveChanges) => {
@@ -1532,18 +1583,26 @@ function mountFloatingTextEditorDom(ann) {
     ta.focus();
   });
   smallerBtn.addEventListener('click', () => {
-    ann.fontSizeRatio = Math.max(0.008, (ann.fontSizeRatio || 0.017) * 0.88);
+    ann.fontSizeRatio = Math.max(0.008, (ann.fontSizeRatio || 0.017) * 0.96);
     ta.style.fontSize = `${Math.max(10, ann.fontSizeRatio * state.pageHeightPx)}px`;
     ta.focus();
   });
   biggerBtn.addEventListener('click', () => {
-    ann.fontSizeRatio = Math.min(0.1, (ann.fontSizeRatio || 0.017) * 1.14);
+    ann.fontSizeRatio = Math.min(0.1, (ann.fontSizeRatio || 0.017) * 1.04);
     ta.style.fontSize = `${Math.max(10, ann.fontSizeRatio * state.pageHeightPx)}px`;
     ta.focus();
   });
   boldBtn.addEventListener('click', () => {
     ann.bold = !ann.bold;
     ta.style.fontWeight = ann.bold ? '700' : '400';
+    ta.focus();
+  });
+  alignBtn.addEventListener('click', () => {
+    const order = ['left', 'center', 'right'];
+    const next = order[(order.indexOf(ann.align || 'left') + 1) % order.length];
+    ann.align = next;
+    ta.style.textAlign = next;
+    alignBtn.textContent = alignLabel(next);
     ta.focus();
   });
 
