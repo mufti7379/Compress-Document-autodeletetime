@@ -1686,7 +1686,24 @@
         }
       });
 
-      li.append(thumb, info, dlBtn);
+      const actionsWrap = document.createElement('div');
+      actionsWrap.className = 'file-actions';
+      actionsWrap.style.display = 'flex';
+      actionsWrap.style.gap = '6px';
+      actionsWrap.style.flexShrink = '0';
+      actionsWrap.style.alignItems = 'center';
+
+      if (isPdf && file.downloadUrl) {
+        const editBtn = document.createElement('a');
+        editBtn.href = `/editor?open=${encodeURIComponent(file.downloadUrl)}&name=${encodeURIComponent(file.outputName || 'dokumen.pdf')}`;
+        editBtn.className = 'btn btn-ghost btn-sm';
+        editBtn.textContent = '✏️ Edit Teks';
+        editBtn.title = 'Buka langsung di Editor PDF Online untuk klik & edit tulisan';
+        actionsWrap.appendChild(editBtn);
+      }
+
+      actionsWrap.appendChild(dlBtn);
+      li.append(thumb, info, actionsWrap);
       els.resultsList.appendChild(li);
     }
 

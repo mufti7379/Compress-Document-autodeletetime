@@ -369,6 +369,56 @@ body {
   background: var(--ed-primary-hover);
 }
 
+/* ==================== SCANNED OCR BANNER ==================== */
+.ed-ocr-banner {
+  background: linear-gradient(90deg, #fffbeb 0%, #eef2ff 100%);
+  border-bottom: 1px solid #fcd34d;
+  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.79rem;
+  color: #1e293b;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ed-ocr-banner-msg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.4;
+}
+
+.ed-ocr-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ed-ocr-cta {
+  background: linear-gradient(135deg, #4f46e5, #6366f1);
+  padding: 5px 12px;
+}
+
+.ed-ocr-cta:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ed-tool-btn.ed-tool-ocr.ocr-ready {
+  background: #eef2ff;
+  border-color: #a5b4fc;
+  color: #3730a3;
+}
+
+.ed-tool-btn.ed-tool-ocr.ocr-busy {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 /* ==================== MAIN WORKSPACE ==================== */
 .ed-body {
   display: flex;
@@ -637,9 +687,16 @@ body {
   transition: background-color 0.1s ease, border-color 0.1s ease;
 }
 
+.ed-pdf-text-hit.is-ocr {
+  border-color: rgba(79, 70, 229, 0.26);
+  border-style: dashed;
+  background: rgba(99, 102, 241, 0.04);
+}
+
 .ed-pdf-text-hit:hover {
   background: rgba(79, 70, 229, 0.14);
-  border-color: rgba(79, 70, 229, 0.7);
+  border-color: rgba(79, 70, 229, 0.78);
+  border-style: solid;
 }
 
 .ed-vector-layer {

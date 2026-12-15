@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261214-5" />
+  <link rel="stylesheet" href="/editor.css?v=20261215-1" />
 </head>
 <body>
   <div class="ed-app">
@@ -61,6 +61,9 @@
         <div class="ed-ribbon-btns">
           <button type="button" class="ed-tool-btn active" data-ed-tool="edit-text" title="Klik langsung tulisan asli pada PDF untuk mengedit &amp; menggantinya">
             <span class="ed-ico">📝</span><span>Edit Teks</span>
+          </button>
+          <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Pindai OCR halaman scan gambar agar seluruh tulisan bisa diklik &amp; diedit langsung" disabled>
+            <span class="ed-ico">🔎</span><span>OCR Teks</span>
           </button>
           <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk menambah teks baru (T)">
             <span class="ed-ico">T</span><span>Type Text</span>
@@ -216,6 +219,22 @@
       <button id="edBannerUpgradeBtn" type="button" class="ed-banner-cta">Aktifkan Kompress Pro</button>
     </div>
 
+    <!-- Scanned Page OCR Prompt Banner (Auto-shown when active page has no native PDF text) -->
+    <div id="edOcrBanner" class="ed-ocr-banner hidden">
+      <div class="ed-ocr-banner-msg">
+        <span>📷</span>
+        <span id="edOcrBannerText"><strong>Halaman PDF Scan Terdeteksi:</strong> Teks pada halaman ini masih berupa gambar sehingga belum bisa diklik langsung. Jalankan <strong>OCR Teks</strong> agar setiap baris &amp; kolom tabel bisa diklik dan diedit langsung!</span>
+      </div>
+      <div class="ed-ocr-banner-actions">
+        <select id="edOcrLangSelect" class="ed-mini-select" title="Bahasa OCR">
+          <option value="ind+eng" selected>ID + EN</option>
+          <option value="ind">Indonesia</option>
+          <option value="eng">English</option>
+        </select>
+        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">🔎 Scan OCR Halaman Ini</button>
+      </div>
+    </div>
+
     <!-- ==================== MAIN WORKSPACE (THUMBNAILS + CANVAS) ==================== -->
     <div class="ed-body">
       <!-- Left Page Thumbnails Sidebar -->
@@ -351,6 +370,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261214-8"></script>
+  <script type="module" src="/editor.js?v=20261215-1"></script>
 </body>
 </html>

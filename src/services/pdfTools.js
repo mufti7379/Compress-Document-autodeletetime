@@ -951,7 +951,8 @@ async function ocrPdf(buffer, options = {}) {
       for (const p of copied) mergedPdf.addPage(p);
     }
 
-    const searchablePdfBuf = Buffer.from(await mergedPdf.save({ useObjectStreams: true }));
+    const rawSearchableBuf = Buffer.from(await mergedPdf.save({ useObjectStreams: true }));
+    const searchablePdfBuf = ensureMinPdfVersion(rawSearchableBuf, '1.7');
     const fullText = extractedParts.join('\n\n');
     const textBuffer = Buffer.from(fullText, 'utf8');
 
@@ -961,6 +962,203 @@ async function ocrPdf(buffer, options = {}) {
       textPreview: fullText.slice(0, 1500),
       pageCount: pageImages.length,
       lang,
+      engine: 'tesseract',
+    };
+  } finally {
+    await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Parse Tesseract TSV output into clean, table-column-safe editable text blocks
+ * with normalized 0..1 coordinates so scanned PDFs can be clicked & edited directly.
+ */
+function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight = 1414) {
+  const lines = String(tsvText || '').split(/\r?\n/);
+  let pageW = Math.max(1, Number(fallbackWidth) || 1000);
+  let pageH = Math.max(1, Number(fallbackHeight) || 1414);
+
+  const lineGroups = new Map();
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const raw = lines[i];
+    if (!raw) continue;
+    const cols = raw.split('\t');
+    if (cols.length < 12) continue;
+
+    const level = Number.parseInt(cols[0], 10);
+    const left = Number.parseInt(cols[6], 10);
+    const top = Number.parseInt(cols[7], 10);
+    const width = Number.parseInt(cols[8], 10);
+    const height = Number.parseInt(cols[9], 10);
+    const conf = Number.parseFloat(cols[10]);
+    const text = cols.slice(11).join('\t').trim();
+
+    if (level === 1 && width > 50 && height > 50) {
+      pageW = width;
+      pageH = height;
+      continue;
+    }
+
+    if (level !== 5 || !text) continue;
+    if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 1 || height <= 2) continue;
+    // Discard giant artifacts (e.g. table borders misread as a single tall glyph)
+    if (height > pageH * 0.22 || width > pageW * 0.98) continue;
+
+    const hasAlphaNum = /[a-zA-Z0-9]/.test(text);
+    const minConf = hasAlphaNum ? 15 : 40;
+    if (Number.isFinite(conf) && conf >= 0 && conf < minConf) continue;
+
+    const key = `${cols[1]}:${cols[2]}:${cols[3]}:${cols[4]}`;
+    if (!lineGroups.has(key)) lineGroups.set(key, []);
+    lineGroups.get(key).push({
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      conf: Number.isFinite(conf) ? conf : 75,
+      text,
+    });
+  }
+
+  const rawBlocks = [];
+  for (const words of lineGroups.values()) {
+    words.sort((a, b) => a.left - b.left);
+    const segs = [];
+
+    for (const w of words) {
+      const cur = segs[segs.length - 1];
+      if (!cur) {
+        segs.push({
+          words: [w],
+          left: w.left,
+          top: w.top,
+          right: w.right,
+          bottom: w.bottom,
+          heights: [w.height],
+        });
+        continue;
+      }
+
+      const avgH =
+        cur.heights.reduce((s, v) => s + v, 0) / Math.max(1, cur.heights.length);
+      const gap = w.left - cur.right;
+      // Split across wide table column gaps so table cells stay individually editable
+      const maxInlineGap = Math.max(14, avgH * 1.35);
+
+      if (gap <= maxInlineGap) {
+        cur.words.push(w);
+        cur.left = Math.min(cur.left, w.left);
+        cur.top = Math.min(cur.top, w.top);
+        cur.right = Math.max(cur.right, w.right);
+        cur.bottom = Math.max(cur.bottom, w.bottom);
+        cur.heights.push(w.height);
+      } else {
+        segs.push({
+          words: [w],
+          left: w.left,
+          top: w.top,
+          right: w.right,
+          bottom: w.bottom,
+          heights: [w.height],
+        });
+      }
+    }
+
+    for (const seg of segs) {
+      const joined = seg.words
+        .map((x) => x.text)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!joined) continue;
+
+      const sortedH = [...seg.heights].sort((a, b) => a - b);
+      const medianH = sortedH[Math.floor(sortedH.length / 2)] || (seg.bottom - seg.top);
+      const boxW = Math.max(4, seg.right - seg.left);
+      const boxH = Math.max(6, seg.bottom - seg.top);
+      const padX = Math.min(4, medianH * 0.14);
+      const padY = Math.min(3, medianH * 0.12);
+
+      const x0 = Math.max(0, seg.left - padX);
+      const y0 = Math.max(0, seg.top - padY);
+      const x1 = Math.min(pageW, seg.right + padX);
+      const y1 = Math.min(pageH, seg.bottom + padY);
+      const avgConf =
+        seg.words.reduce((s, x) => s + x.conf, 0) / Math.max(1, seg.words.length);
+
+      rawBlocks.push({
+        text: joined,
+        x: Number((x0 / pageW).toFixed(5)),
+        y: Number((y0 / pageH).toFixed(5)),
+        w: Number((Math.max(4, x1 - x0) / pageW).toFixed(5)),
+        h: Number((Math.max(6, y1 - y0) / pageH).toFixed(5)),
+        fontH: Number((Math.max(6, Math.min(boxH, medianH * 1.12)) / pageH).toFixed(5)),
+        conf: Math.round(avgConf),
+        _sortY: y0,
+        _sortX: x0,
+      });
+    }
+  }
+
+  rawBlocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
+  const blocks = rawBlocks.map(({ _sortY, _sortX, ...pub }) => pub);
+  const fullText = blocks.map((b) => b.text).join('\n');
+
+  return {
+    width: pageW,
+    height: pageH,
+    blocks,
+    fullText,
+  };
+}
+
+/**
+ * 10b. Single-Page Live OCR Bounding Boxes for Online PDF Editor
+ *      Converts a rendered scanned PDF page image into clickable editable text blocks.
+ */
+async function ocrImageBoxes(imageBuffer, options = {}) {
+  const engines = await detectEngines();
+  if (!engines.bins.tesseract) {
+    throw new Error(
+      'Fitur OCR Teks membutuhkan Tesseract OCR. Jalankan aplikasi melalui Docker agar OCR aktif.'
+    );
+  }
+
+  const allowedLangs = new Set(['ind+eng', 'ind', 'eng']);
+  const lang = allowedLangs.has(options.lang) ? options.lang : 'ind+eng';
+
+  const meta = await sharp(imageBuffer, { failOn: 'none' }).metadata();
+  const imgW = Math.max(1, Number(meta.width) || 1200);
+  const imgH = Math.max(1, Number(meta.height) || 1700);
+
+  const workDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kompress-ocr-box-'));
+  const imgPath = path.join(workDir, 'page.png');
+
+  try {
+    // Normalize to crisp grayscale PNG with mild contrast boost for cleaner scanned-text OCR
+    const pngBuf = await sharp(imageBuffer, { failOn: 'none' })
+      .flatten({ background: '#ffffff' })
+      .png({ compressionLevel: 3 })
+      .toBuffer();
+    await fsp.writeFile(imgPath, pngBuf);
+
+    const { stdout } = await execFileAsync(
+      engines.bins.tesseract,
+      [imgPath, 'stdout', '-l', lang, '--psm', '3', 'tsv'],
+      { timeout: 90000, maxBuffer: 15 * 1024 * 1024 }
+    );
+
+    const parsed = parseTesseractTsvToBlocks(stdout, imgW, imgH);
+    return {
+      width: parsed.width,
+      height: parsed.height,
+      lang,
+      blocks: parsed.blocks,
+      blockCount: parsed.blocks.length,
+      fullText: parsed.fullText,
       engine: 'tesseract',
     };
   } finally {
@@ -1298,4 +1496,6 @@ module.exports = {
   saveEditedPdf,
   pdfToWord,
   ocrPdf,
+  parseTesseractTsvToBlocks,
+  ocrImageBoxes,
 };

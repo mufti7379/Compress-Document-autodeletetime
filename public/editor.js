@@ -127,8 +127,10 @@ const state = {
   history: [],
   historyPos: -1,
 
-  // Find across pages
+  // Find across pages & Live OCR boxes cache
   pageTextCache: new Map(),
+  ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH }]
+  ocrBusy: false,
   findMatches: [], // [{ pageIdx, count }]
   findCursor: 0,
 
@@ -152,6 +154,11 @@ const els = {
   saveBtn: document.getElementById('edSaveBtn'),
   freeBanner: document.getElementById('edFreeBanner'),
   bannerUpgradeBtn: document.getElementById('edBannerUpgradeBtn'),
+  ocrPageBtn: document.getElementById('edOcrPageBtn'),
+  ocrBanner: document.getElementById('edOcrBanner'),
+  ocrBannerText: document.getElementById('edOcrBannerText'),
+  ocrLangSelect: document.getElementById('edOcrLangSelect'),
+  ocrBannerBtn: document.getElementById('edOcrBannerBtn'),
 
   toolBtns: document.querySelectorAll('[data-ed-tool]'),
   quickSignBtn: document.getElementById('edQuickSignBtn'),
@@ -314,6 +321,14 @@ async function refreshSession() {
 function syncUiState() {
   const hasDoc = Boolean(state.pdfDoc && state.pages.length > 0);
   els.saveBtn.disabled = !hasDoc;
+  if (els.ocrPageBtn) {
+    els.ocrPageBtn.disabled = !hasDoc || state.ocrBusy;
+    const curSpec = hasDoc ? state.pages[state.currentPageIdx] : null;
+    const curOcrKey = curSpec ? `${curSpec.sourcePage}:${curSpec.extraRotate || 0}` : '';
+    const hasOcrHere = Boolean(curOcrKey && state.ocrBoxesCache.has(curOcrKey));
+    els.ocrPageBtn.classList.toggle('ocr-ready', hasOcrHere && !state.ocrBusy);
+    els.ocrPageBtn.classList.toggle('ocr-busy', state.ocrBusy);
+  }
   els.rotatePageBtn.disabled = !hasDoc;
   els.deletePageBtn.disabled = !hasDoc || state.pages.length <= 1;
   els.findToggleBtn.disabled = !hasDoc;
@@ -400,7 +415,9 @@ async function openPdfFile(file) {
     state.selectedId = null;
     state.dirty = false;
     state.pageTextCache.clear();
+    state.ocrBoxesCache.clear();
     state.findMatches = [];
+    if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
     state.history = [cloneSnapshot()];
     state.historyPos = 0;
 
@@ -459,77 +476,133 @@ async function renderActivePage() {
 }
 
 /**
- * Extract native PDF text lines from PDF.js so users can click ANY existing text
- * on the PDF to edit & replace it cleanly (just like desktop PDF editors!).
+ * Extract native PDF text lines (including Tesseract / OCR searchable text layers)
+ * OR cached live-OCR bounding boxes so users can click ANY text on normal or scanned
+ * PDFs to edit & replace it directly!
  */
 async function renderPdfTextHitboxes(pdfPage, viewport) {
   if (!els.pdfTextLayer) return;
   els.pdfTextLayer.innerHTML = '';
   els.pdfTextLayer.classList.toggle('active', state.activeTool === 'edit-text');
 
-  try {
-    const tc = await pdfPage.getTextContent();
-    const rawItems = [];
-    for (const item of tc.items || []) {
-      const str = String(item.str || '');
-      if (!str.trim()) continue;
-      const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-      const fontH = Math.max(8, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12);
-      const wPx = Math.max(8, (item.width || 0) * viewport.scale);
-      const xPx = tx[4];
-      const yPx = tx[5] - fontH * 0.88;
-      const styleInfo = tc.styles && item.fontName ? tc.styles[item.fontName] : null;
-      const detectedFamily = detectPdfFontFamily(
-        `${item.fontName || ''} ${styleInfo?.fontFamily || ''}`
-      );
-      rawItems.push({
-        text: str,
-        x: xPx,
-        y: yPx,
-        w: wPx,
-        h: fontH * 1.22,
-        fontH,
-        fontFamily: detectedFamily,
-        baseline: tx[5],
-      });
-    }
+  const pageSpec = state.pages[state.currentPageIdx];
+  const ocrKey = pageSpec ? `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}` : '';
+  const cachedOcrBlocks = ocrKey ? state.ocrBoxesCache.get(ocrKey) : null;
 
-    // Group horizontal spans on the same baseline WITHOUT bleeding across table column gaps
-    rawItems.sort((a, b) => Math.round(a.baseline / 3) - Math.round(b.baseline / 3) || a.x - b.x);
-    const merged = [];
-    for (const it of rawItems) {
-      const prev = merged[merged.length - 1];
-      const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(3, prev.fontH * 0.28);
-      const gap = prev ? it.x - (prev.x + prev.w) : 999;
-      if (sameLine && gap >= -4 && gap <= Math.max(8, prev.fontH * 0.75)) {
-        prev.text += (gap > prev.fontH * 0.18 && !prev.text.endsWith(' ') && !it.text.startsWith(' ') ? ' ' : '') + it.text;
-        const right = Math.max(prev.x + prev.w, it.x + it.w);
-        prev.x = Math.min(prev.x, it.x);
-        prev.w = right - prev.x;
-        prev.y = Math.min(prev.y, it.y);
-        prev.h = Math.max(prev.h, it.h);
-        prev.fontH = Math.max(prev.fontH, it.fontH);
-      } else {
-        merged.push({ ...it });
+  try {
+    const pageW = Math.max(1, viewport.width);
+    const pageH = Math.max(1, viewport.height);
+    let hitBlocks = [];
+
+    if (Array.isArray(cachedOcrBlocks) && cachedOcrBlocks.length > 0) {
+      hitBlocks = cachedOcrBlocks.map((b) => ({
+        text: b.text,
+        nx: clamp01(b.x),
+        ny: clamp01(b.y),
+        nw: Math.min(1 - clamp01(b.x), Math.max(0.018, Number(b.w) || 0.04)),
+        nh: Math.min(1 - clamp01(b.y), Math.max(0.012, Number(b.h) || 0.018)),
+        fontRatio: Math.max(0.0085, Math.min(0.08, (Number(b.fontH) || Number(b.h) || 0.016) * 0.9)),
+        fontFamily: state.fontFamily || 'helvetica',
+        isOcr: true,
+      }));
+      if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
+    } else {
+      const tc = await pdfPage.getTextContent();
+      const rawItems = [];
+      for (const item of tc.items || []) {
+        const str = String(item.str || '');
+        if (!str.trim()) continue;
+        const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+        const scaleY = Math.hypot(tx[2], tx[3]);
+        const scaleX = Math.hypot(tx[0], tx[1]);
+        let fontH =
+          scaleY ||
+          (item.height ? Math.abs(item.height) * viewport.scale : 0) ||
+          scaleX ||
+          12;
+        fontH = Math.max(7, Math.min(pageH * 0.14, fontH));
+
+        const rawW = Math.abs(item.width || 0) * viewport.scale;
+        const estW = Math.max(8, str.trim().length * fontH * 0.52);
+        const wPx = rawW > 2 ? rawW : estW;
+        const xPx = tx[4];
+        const yPx = tx[5] - fontH * 0.88;
+        const styleInfo = tc.styles && item.fontName ? tc.styles[item.fontName] : null;
+        const detectedFamily = detectPdfFontFamily(
+          `${item.fontName || ''} ${styleInfo?.fontFamily || ''}`
+        );
+        rawItems.push({
+          text: str,
+          x: xPx,
+          y: yPx,
+          w: wPx,
+          h: fontH * 1.24,
+          fontH,
+          fontFamily: detectedFamily,
+          baseline: tx[5],
+        });
+      }
+
+      // Group horizontal spans on the same baseline WITHOUT bleeding across table column gaps
+      // Tolerate small baseline jitter commonly found in Tesseract / CamScanner OCR PDFs
+      rawItems.sort((a, b) => Math.round(a.baseline / 4) - Math.round(b.baseline / 4) || a.x - b.x);
+      const merged = [];
+      for (const it of rawItems) {
+        const prev = merged[merged.length - 1];
+        const sameLine = prev && Math.abs(prev.baseline - it.baseline) <= Math.max(4, prev.fontH * 0.36);
+        const gap = prev ? it.x - (prev.x + prev.w) : 999;
+        if (
+          sameLine &&
+          gap >= -Math.max(4, prev.fontH * 0.3) &&
+          gap <= Math.max(10, prev.fontH * 0.85)
+        ) {
+          prev.text +=
+            (gap > prev.fontH * 0.16 && !prev.text.endsWith(' ') && !it.text.startsWith(' ')
+              ? ' '
+              : '') + it.text;
+          const right = Math.max(prev.x + prev.w, it.x + it.w);
+          prev.x = Math.min(prev.x, it.x);
+          prev.w = right - prev.x;
+          prev.y = Math.min(prev.y, it.y);
+          prev.h = Math.max(prev.h, it.h);
+          prev.fontH = Math.max(prev.fontH, it.fontH);
+        } else {
+          merged.push({ ...it });
+        }
+      }
+
+      hitBlocks = merged.map((blk) => {
+        const nx = clamp01(blk.x / pageW);
+        const ny = clamp01(blk.y / pageH);
+        const nw = Math.min(1 - nx, Math.max(0.02, blk.w / pageW));
+        const nh = Math.min(1 - ny, Math.max(0.014, blk.h / pageH));
+        return {
+          text: blk.text.trim(),
+          nx,
+          ny,
+          nw,
+          nh,
+          fontRatio: Math.max(0.0085, Math.min(0.08, (blk.fontH * 0.92) / pageH)),
+          fontFamily: blk.fontFamily || state.fontFamily || 'helvetica',
+          isOcr: false,
+        };
+      });
+
+      // Auto-detect scanned image page (no or almost no embedded PDF text)
+      const isScannedPage = hitBlocks.length < 3;
+      if (els.ocrBanner) {
+        els.ocrBanner.classList.toggle('hidden', !isScannedPage);
       }
     }
 
-    const pageW = Math.max(1, viewport.width);
-    const pageH = Math.max(1, viewport.height);
-
-    for (const blk of merged) {
+    for (const blk of hitBlocks) {
       const div = document.createElement('div');
-      div.className = 'ed-pdf-text-hit';
-      const nx = clamp01(blk.x / pageW);
-      const ny = clamp01(blk.y / pageH);
-      const nw = Math.min(1 - nx, Math.max(0.02, blk.w / pageW));
-      const nh = Math.min(1 - ny, Math.max(0.014, blk.h / pageH));
-
-      div.style.left = `${nx * 100}%`;
-      div.style.top = `${ny * 100}%`;
-      div.style.width = `${nw * 100}%`;
-      div.style.height = `${nh * 100}%`;
-      div.title = `Klik untuk edit: "${blk.text.slice(0, 60)}"`;
+      div.className = blk.isOcr ? 'ed-pdf-text-hit is-ocr' : 'ed-pdf-text-hit';
+      div.style.left = `${blk.nx * 100}%`;
+      div.style.top = `${blk.ny * 100}%`;
+      div.style.width = `${blk.nw * 100}%`;
+      div.style.height = `${blk.nh * 100}%`;
+      div.title = `${blk.isOcr ? '[OCR] ' : ''}Klik untuk edit: "${blk.text.slice(0, 60)}"`;
 
       div.addEventListener('click', (e) => {
         if (state.activeTool !== 'edit-text') return;
@@ -543,26 +616,26 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           (a) =>
             a.pageId === pageId &&
             a.type === 'text' &&
-            Math.abs(a.x - nx) < 0.015 &&
-            Math.abs(a.y - ny) < 0.015
+            Math.abs(a.x - blk.nx) < 0.015 &&
+            Math.abs(a.y - blk.ny) < 0.015
         );
         if (existing) {
           openFloatingTextEditor(existing, { isNew: false });
           return;
         }
 
-        // Create a white-backed replacement text annotation right on top of the original PDF text!
+        // Create a white-backed replacement text annotation right on top of the original/scanned text!
         const ann = {
           id: genId(),
           pageId,
           type: 'text',
-          x: nx,
-          y: ny,
-          bgW: nw,
-          bgH: nh,
-          text: blk.text.trim(),
+          x: blk.nx,
+          y: blk.ny,
+          bgW: blk.nw,
+          bgH: blk.nh,
+          text: blk.text,
           fontFamily: blk.fontFamily || state.fontFamily || 'helvetica',
-          fontSizeRatio: Math.max(0.009, Math.min(0.08, (blk.fontH * 0.92) / pageH)),
+          fontSizeRatio: blk.fontRatio,
           color: '#0f172a',
           bold: false,
           italic: false,
@@ -590,6 +663,115 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
     };
   } catch (err) {
     console.warn('Gagal membangun text hitbox PDF:', err);
+  }
+}
+
+/**
+ * Live Single-Page OCR: renders the active scanned PDF page at crisp ~180–200 DPI,
+ * sends it to /api/pdf/ocr-page-boxes (Tesseract TSV), and turns every line & table cell
+ * into directly clickable, editable text boxes!
+ */
+async function runOcrOnCurrentPage() {
+  if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
+  const pageSpec = state.pages[state.currentPageIdx];
+  if (!pageSpec) return;
+
+  commitActiveTextEditor();
+  state.ocrBusy = true;
+  syncUiState();
+
+  const origBannerBtnText = els.ocrBannerBtn ? els.ocrBannerBtn.textContent : '';
+  if (els.ocrBannerBtn) {
+    els.ocrBannerBtn.disabled = true;
+    els.ocrBannerBtn.textContent = '⏳ Memindai teks scan (OCR)...';
+  }
+  showToast(`Memindai OCR halaman ${state.currentPageIdx + 1}... mohon tunggu 2–5 detik.`);
+
+  try {
+    const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
+    const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
+    const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
+    const ocrScale = Math.min(2.4, Math.max(1.75, 1650 / Math.max(1, baseVp.width)));
+    const ocrVp = pdfPage.getViewport({ scale: ocrScale, rotation: totalRot });
+
+    const offCanvas = document.createElement('canvas');
+    offCanvas.width = Math.round(ocrVp.width);
+    offCanvas.height = Math.round(ocrVp.height);
+    const offCtx = offCanvas.getContext('2d');
+    offCtx.fillStyle = '#ffffff';
+    offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+    await pdfPage.render({ canvasContext: offCtx, viewport: ocrVp }).promise;
+
+    const pngBlob = await new Promise((resolve, reject) => {
+      offCanvas.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Gagal membuat gambar halaman untuk OCR.'));
+      }, 'image/png');
+    });
+
+    const fd = new FormData();
+    fd.append('image', pngBlob, `page-${pageSpec.sourcePage}.png`);
+    fd.append('lang', els.ocrLangSelect ? els.ocrLangSelect.value : 'ind+eng');
+
+    const res = await fetch('/api/pdf/ocr-page-boxes', { method: 'POST', body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `OCR halaman gagal (HTTP ${res.status}).`);
+    }
+
+    const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+    const ocrKey = `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}`;
+    if (blocks.length === 0) {
+      showToast('Tidak ada teks yang terbaca pada halaman ini. Coba ganti bahasa OCR atau gunakan alat Erase + Type Text.', 'error');
+      return;
+    }
+
+    state.ocrBoxesCache.set(ocrKey, blocks);
+    if (data.fullText) {
+      state.pageTextCache.set(pageSpec.id, data.fullText);
+    }
+
+    setActiveTool('edit-text');
+    await renderActivePage();
+    showToast(
+      `OCR selesai! ${blocks.length} kotak teks terdeteksi — klik tulisan mana saja pada halaman ini untuk langsung mengedit.`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Gagal menjalankan OCR pada halaman ini.', 'error');
+  } finally {
+    state.ocrBusy = false;
+    if (els.ocrBannerBtn) {
+      els.ocrBannerBtn.disabled = false;
+      els.ocrBannerBtn.textContent = origBannerBtnText || '🔎 Scan OCR Halaman Ini';
+    }
+    syncUiState();
+  }
+}
+
+/**
+ * Open a server-generated PDF directly when launched from OCR Scan / PDF Tools
+ * via /editor?open=/api/download/<jobId>/<fileId>&name=<filename>
+ */
+async function maybeOpenFromQueryParam() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const openUrl = params.get('open') || '';
+    const fileName = params.get('name') || 'dokumen.pdf';
+    if (!openUrl || !openUrl.startsWith('/api/download/')) return;
+
+    showToast(`Memuat ${fileName} ke Editor PDF...`);
+    const streamUrl = `${openUrl}${openUrl.includes('?') ? '&' : '?'}stream=1`;
+    const resp = await fetch(streamUrl, { credentials: 'include' });
+    if (!resp.ok) {
+      throw new Error(`File tidak ditemukan atau sudah kedaluwarsa (HTTP ${resp.status}).`);
+    }
+    const blob = await resp.blob();
+    const safeName = fileName.toLowerCase().endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+    const file = new File([blob], safeName, { type: 'application/pdf' });
+    await openPdfFile(file);
+  } catch (err) {
+    showToast(err.message || 'Gagal memuat PDF ke Editor.', 'error');
   }
 }
 
@@ -1856,6 +2038,12 @@ els.viewport.addEventListener('drop', (e) => {
 });
 
 els.toolBtns.forEach((btn) => btn.addEventListener('click', () => setActiveTool(btn.dataset.edTool)));
+if (els.ocrPageBtn) {
+  els.ocrPageBtn.addEventListener('click', runOcrOnCurrentPage);
+}
+if (els.ocrBannerBtn) {
+  els.ocrBannerBtn.addEventListener('click', runOcrOnCurrentPage);
+}
 els.quickSignBtn.addEventListener('click', () => {
   if (!state.pdfDoc) { showToast('Buka dokumen PDF terlebih dahulu.', 'error'); return; }
   els.signModal.classList.remove('hidden');
@@ -2002,3 +2190,4 @@ els.textBgBtn.classList.toggle('active', state.textBgWhite);
 setActiveTool('edit-text');
 refreshSession();
 syncUiState();
+maybeOpenFromQueryParam();

@@ -966,6 +966,32 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(annRes.status, 200);
     console.log('✓ [PDF Suite] Merge, Images->PDF & Watermark+PageNumbers OK');
 
+    // 6b. Unit + Endpoint check: OCR TSV bounding-box parser (for direct editing of scanned PDFs in /editor)
+    const { parseTesseractTsvToBlocks } = require('../src/services/pdfTools');
+    const sampleTsv = [
+      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+      '1\t1\t0\t0\t0\t0\t0\t0\t1000\t1400\t-1\t',
+      // Line 1: two words close together -> merged into 1 block
+      '5\t1\t1\t1\t1\t1\t100\t100\t110\t24\t96\tKEPUTUSAN',
+      '5\t1\t1\t1\t1\t2\t222\t100\t120\t24\t95\tMENTERI',
+      // Line 2: two table columns far apart -> must split into 2 separate editable boxes!
+      '5\t1\t2\t1\t1\t1\t80\t300\t90\t20\t92\tJAKSA',
+      '5\t1\t2\t1\t1\t2\t178\t300\t60\t20\t91\tAHLI',
+      '5\t1\t2\t1\t1\t3\t480\t300\t120\t20\t94\tS-1 HUKUM',
+      // Giant border artifact -> must be filtered out
+      '5\t1\t3\t1\t1\t1\t10\t10\t5\t900\t80\t|',
+    ].join('\n');
+    const parsedOcr = parseTesseractTsvToBlocks(sampleTsv, 1000, 1400);
+    assert.strictEqual(parsedOcr.blocks.length, 3, 'Harus menghasilkan 3 blok teks (judul + 2 kolom tabel terpisah)');
+    assert.strictEqual(parsedOcr.blocks[0].text, 'KEPUTUSAN MENTERI');
+    assert.strictEqual(parsedOcr.blocks[1].text, 'JAKSA AHLI');
+    assert.strictEqual(parsedOcr.blocks[2].text, 'S-1 HUKUM');
+    assert.ok(parsedOcr.blocks[0].x >= 0 && parsedOcr.blocks[0].x < 1 && parsedOcr.blocks[0].w > 0);
+
+    const ocrBoxEmptyRes = await fetch(`${baseUrl}/api/pdf/ocr-page-boxes`, { method: 'POST' });
+    assert.strictEqual(ocrBoxEmptyRes.status, 400, 'POST /api/pdf/ocr-page-boxes tanpa gambar harus 400');
+    console.log('✓ [Editor Live OCR] TSV table-aware block parser & /api/pdf/ocr-page-boxes validation OK');
+
     // 7. Admin Login + Overview + Update Plan Pricing
     const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',

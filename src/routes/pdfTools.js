@@ -529,6 +529,25 @@ function createPdfToolsRouter({ storage, upload, config, db, authMiddleware }) {
     }
   });
 
+  // 10b. Live Single-Page OCR Bounding Boxes for Online PDF Editor (allows editing scanned PDFs directly!)
+  router.post('/ocr-page-boxes', upload.single('image'), async (req, res) => {
+    try {
+      if (!req.file || !req.file.buffer) {
+        return res.status(400).json({ error: 'Kirim gambar halaman PDF untuk dipindai OCR.' });
+      }
+      if (req.file.size > 20 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Ukuran gambar halaman terlalu besar (maks. 20 MB).' });
+      }
+      const data = await pdfTools.ocrImageBoxes(req.file.buffer, {
+        lang: req.body.lang || 'ind+eng',
+      });
+      await logUsage(req, 'editor-ocr-page', [req.file]);
+      return res.json(data);
+    } catch (err) {
+      return res.status(400).json({ error: err.message || 'Gagal menjalankan OCR pada halaman.' });
+    }
+  });
+
   // 11. Interactive Online PDF Editor — Save & Export Edited PDF (PRO ONLY!)
   router.post(
     '/editor-save',
