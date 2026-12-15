@@ -879,6 +879,13 @@ body {
   text-justify: inter-word;
 }
 
+.ed-ann-text.in-table {
+  overflow: hidden;
+  padding: 1px 3px;
+  border-radius: 0;
+  box-sizing: border-box;
+}
+
 .ed-ann-text[contenteditable="true"] {
   outline: 2px dashed var(--ed-primary);
   cursor: text;

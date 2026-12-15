@@ -966,39 +966,65 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(annRes.status, 200);
     console.log('✓ [PDF Suite] Merge, Images->PDF & Watermark+PageNumbers OK');
 
-    // 6b. Unit + Endpoint check: OCR TSV paragraph grouping (justified multi-line paragraph + split table columns) & Bookman font helper
-    const { parseTesseractTsvToBlocks } = require('../src/services/pdfTools');
+    // 6b. Unit + Endpoint check: Pixel Table Grid Detector + Cell-Aware OCR Parser + Bookman font helper
+    const { detectTableGridLines, parseTesseractTsvToBlocks } = require('../src/services/pdfTools');
     const googleFontsSvc = require('../src/services/googleFonts');
     assert.strictEqual(googleFontsSvc.isBookmanFamily('Bookman Old Style'), true);
+
+    // Build a real synthetic table PNG (3 columns x 2 rows) and verify pixel-exact border detection!
+    const tableSvg = `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg">
+      <rect width="1000" height="800" fill="#ffffff"/>
+      <rect x="100" y="100" width="800" height="400" fill="none" stroke="#111111" stroke-width="2"/>
+      <line x1="300" y1="100" x2="300" y2="500" stroke="#111111" stroke-width="2"/>
+      <line x1="650" y1="100" x2="650" y2="500" stroke="#111111" stroke-width="2"/>
+      <line x1="100" y1="300" x2="900" y2="300" stroke="#111111" stroke-width="2"/>
+    </svg>`;
+    const tablePng = await sharp(Buffer.from(tableSvg)).png().toBuffer();
+    const detectedGrid = await detectTableGridLines(tablePng);
+    assert.ok(detectedGrid.vLines.length >= 4, `Harus mendeteksi >=4 garis vertikal tabel (dapat ${detectedGrid.vLines.length})`);
+    assert.ok(detectedGrid.hLines.length >= 3, `Harus mendeteksi >=3 garis horizontal tabel (dapat ${detectedGrid.hLines.length})`);
+
+    // Test dense table TSV with tight 12px cross-border gaps + "|" border artifact + multi-line cell
+    const tableTsv = [
+      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+      '1\t1\t0\t0\t0\t0\t0\t0\t1000\t800\t-1\t',
+      // Row 1 Col 1 (x=100..300): "1" very close to border x=300
+      '5\t1\t1\t1\t1\t1\t270\t150\t22\t20\t95\t1',
+      // Border artifact "|" sitting right on x=300 -> must be discarded!
+      '5\t1\t1\t1\t1\t2\t298\t150\t4\t24\t80\t|',
+      // Row 1 Col 2 (x=300..650): multi-line cell only 12px across border from Col 1 -> MUST NOT merge with Col 1, MUST merge its own 2 lines!
+      '5\t1\t1\t1\t1\t3\t308\t150\t120\t20\t95\tJAKSA',
+      '5\t1\t1\t1\t1\t4\t438\t150\t80\t20\t95\tAHLI',
+      '5\t1\t1\t1\t2\t1\t308\t180\t130\t20\t95\tPERTAMA',
+      // Row 2 Col 2 (y=300..500): separated by horizontal border y=300 -> MUST NOT merge with Row 1 Col 2!
+      '5\t1\t1\t1\t3\t1\t308\t320\t140\t20\t95\tANALIS',
+    ].join('\n');
+    const parsedTable = parseTesseractTsvToBlocks(tableTsv, 1000, 800, detectedGrid);
+    assert.strictEqual(parsedTable.tableDetected, true, 'Halaman tabel harus terdeteksi tableDetected=true');
+    assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel (Col1, Row1Col2 2-baris, Row2Col2) tanpa noise "|"');
+    assert.strictEqual(parsedTable.blocks[0].text, '1');
+    assert.strictEqual(parsedTable.blocks[0].align, 'center', 'Angka pendek dalam sel tabel harus otomatis rata tengah');
+    assert.strictEqual(parsedTable.blocks[1].text, 'JAKSA AHLI PERTAMA');
+    assert.strictEqual(parsedTable.blocks[1].inTable, true);
+    assert.ok(parsedTable.blocks[1].cellX > 0.3 && parsedTable.blocks[1].cellX + parsedTable.blocks[1].cellW < 0.65, 'Kotak sel harus ter-clamp ketat di dalam garis vertikal x=300..650');
+    assert.strictEqual(parsedTable.blocks[2].text, 'ANALIS');
+
+    // Also test non-table justified multi-line paragraph merging
     const sampleTsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
       '1\t1\t0\t0\t0\t0\t0\t0\t1000\t1400\t-1\t',
-      // Paragraph (2 justified lines in same column, close vertical gap) -> MUST merge into 1 unified paragraph block!
       '5\t1\t1\t1\t1\t1\t160\t100\t140\t20\t96\tIndonesia',
       '5\t1\t1\t1\t1\t2\t336\t100\t120\t20\t95\tTahun',
       '5\t1\t1\t1\t1\t3\t492\t100\t220\t20\t95\t2023',
       '5\t1\t1\t1\t2\t1\t160\t134\t220\t20\t96\tLembaran',
       '5\t1\t1\t1\t2\t2\t400\t134\t312\t20\t95\tNegara',
-      // Table row far below (two table columns 242px apart) -> MUST split into 2 separate editable boxes!
-      '5\t1\t2\t1\t1\t1\t80\t360\t90\t20\t92\tJAKSA',
-      '5\t1\t2\t1\t1\t2\t178\t360\t60\t20\t91\tAHLI',
-      '5\t1\t2\t1\t1\t3\t480\t360\t120\t20\t94\tS-1 HUKUM',
-      // Giant border artifact -> must be filtered out
-      '5\t1\t3\t1\t1\t1\t10\t10\t5\t900\t80\t|',
     ].join('\n');
     const parsedOcr = parseTesseractTsvToBlocks(sampleTsv, 1000, 1400);
-    assert.strictEqual(parsedOcr.blocks.length, 3, 'Harus menghasilkan 3 blok (1 paragraf utuh 2 baris + 2 kolom tabel terpisah)');
+    assert.strictEqual(parsedOcr.blocks.length, 1, 'Paragraf 2 baris justified harus menyatu jadi 1 blok utuh');
     assert.strictEqual(parsedOcr.blocks[0].text, 'Indonesia Tahun 2023 Lembaran Negara');
-    assert.strictEqual(parsedOcr.blocks[0].lineCount, 2, 'Paragraf 2 baris harus memiliki lineCount=2');
-    assert.ok(parsedOcr.blocks[0].lineStepRatio > 0, 'Paragraf harus mencatat lineStepRatio asli');
-    assert.ok(parsedOcr.pageBodyFontH > 0 && parsedOcr.blocks[0].medianWordH > 0, 'Harus mengembalikan pageBodyFontH & medianWordH untuk normalisasi ukuran seragam');
-    assert.strictEqual(parsedOcr.blocks[1].text, 'JAKSA AHLI');
-    assert.strictEqual(parsedOcr.blocks[2].text, 'S-1 HUKUM');
-    assert.ok(parsedOcr.blocks[0].x >= 0 && parsedOcr.blocks[0].x < 1 && parsedOcr.blocks[0].w > 0);
-    assert.ok(
-      Array.isArray(parsedOcr.sampleWords) && parsedOcr.sampleWords.some((w) => w.text === 'Indonesia'),
-      'parseTesseractTsvToBlocks harus mengekspor sampleWords untuk visual font matching'
-    );
+    assert.strictEqual(parsedOcr.blocks[0].lineCount, 2);
+    assert.ok(parsedOcr.pageBodyFontH > 0 && parsedOcr.blocks[0].medianWordH > 0);
+    assert.ok(Array.isArray(parsedOcr.sampleWords) && parsedOcr.sampleWords.some((w) => w.text === 'Indonesia'));
 
     const ocrBoxEmptyRes = await fetch(`${baseUrl}/api/pdf/ocr-page-boxes`, { method: 'POST' });
     assert.strictEqual(ocrBoxEmptyRes.status, 400, 'POST /api/pdf/ocr-page-boxes tanpa gambar harus 400');

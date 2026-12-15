@@ -1578,52 +1578,103 @@ async function convertSinglePageSpecToEditable(pageSpec) {
     els.fontFamilySelect.value = docFont;
   }
 
-  // Compute ONE unified body em-size from pure word heights (immune to multi-line inflation!)
+  // Compute ONE unified body em-size AND ONE unified table em-size from pure word heights!
   const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
+  const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
   const unifiedBodyFontRatio = Math.max(0.01, Math.min(0.025, pageBodyWordH / 0.72));
+  const unifiedTableFontRatio = Math.max(0.0075, Math.min(0.02, pageTableWordH / 0.74));
+
+  // Helper: estimate wrapped line count inside a table cell to ensure zero overflow across table borders
+  const estimateWrappedLineCount = (textStr, family, fontPx, bold, maxWpx) => {
+    if (!maxWpx || maxWpx < 12) return 1;
+    const hardLines = String(textStr || '').split('\n');
+    let totalLines = 0;
+    for (const hl of hardLines) {
+      const words = hl.split(/\s+/).filter(Boolean);
+      if (words.length === 0) {
+        totalLines += 1;
+        continue;
+      }
+      let cur = '';
+      for (const w of words) {
+        const cand = cur ? `${cur} ${w}` : w;
+        if (cur && measureTextWidthPx(cand, family, fontPx, bold, false) > maxWpx) {
+          totalLines += 1;
+          cur = w;
+        } else {
+          cur = cand;
+        }
+      }
+      totalLines += 1;
+    }
+    return Math.max(1, totalLines);
+  };
 
   // Remove any previous auto-converted text annotations on this page (keep user manual drawings/signatures)
   state.annotations = state.annotations.filter(
     (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
   );
 
-  for (const b of blocks) {
-    const nx = clamp01(b.x);
-    const ny = clamp01(b.y);
-    const nw = Math.min(1 - nx, Math.max(0.015, Number(b.w) || 0.04));
-    const nh = Math.min(1 - ny, Math.max(0.012, Number(b.h) || 0.018));
-    const isParagraph = (Number(b.lineCount) || 1) >= 2;
-    const blkWordH = Number(b.medianWordH || b.fontH || pageBodyWordH);
-    const relToBody = blkWordH / Math.max(0.005, pageBodyWordH);
+  const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
+  const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
 
-    // Snap all normal body text within ±22% of median to the EXACT SAME uniform body size!
+  for (const b of blocks) {
+    const inTable = Boolean(b.inTable);
+    const nx = clamp01(inTable && b.cellX != null ? b.cellX : b.x);
+    const ny = clamp01(inTable && b.cellY != null ? b.cellY : b.y);
+    const nw = Math.min(1 - nx, Math.max(0.014, Number(inTable && b.cellW != null ? b.cellW : b.w) || 0.04));
+    const nh = Math.min(1 - ny, Math.max(0.011, Number(inTable && b.cellH != null ? b.cellH : b.h) || 0.018));
+    const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
+    const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
+    const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
+    const relToBody = blkWordH / Math.max(0.005, baseWordH);
+
+    // Snap normal text within ±22% of median to the EXACT SAME uniform size (separate uniform size for tables!)
     let fontSizeRatio;
     if (relToBody >= 0.78 && relToBody <= 1.22) {
-      fontSizeRatio = unifiedBodyFontRatio;
+      fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
     } else {
-      fontSizeRatio = Math.max(0.0085, Math.min(0.044, (blkWordH / 0.72)));
+      fontSizeRatio = Math.max(inTable ? 0.0072 : 0.0085, Math.min(0.044, blkWordH / 0.72));
     }
 
     // Sample only line 1 on offCanvas for crisp ink color, paper bg, and strict bold check
     const sampleH = isParagraph
-      ? Math.min(nh, Math.max(0.012, Number(b.firstLineH) || blkWordH * 1.45))
+      ? Math.min(nh, Math.max(0.011, Number(b.firstLineH) || blkWordH * 1.45))
       : nh;
     const sample = analyzeCanvasBoxStyle(
-      nx,
-      ny,
-      nw,
+      clamp01(b.x),
+      clamp01(b.y),
+      Math.max(0.014, Number(b.w) || nw),
       sampleH,
       b.firstLineText || b.text,
       offCanvas
     );
 
-    const lineHeightRatio =
-      isParagraph && Number(b.lineStepRatio) > 0
-        ? Math.max(fontSizeRatio * 1.12, Math.min(fontSizeRatio * 2.0, Number(b.lineStepRatio)))
-        : null;
-
     const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
     const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
+
+    // Auto-fit font inside table cells so wrapped text NEVER overflows across cell borders!
+    if (inTable) {
+      const cellWpx = Math.max(16, nw * refPageW - 6);
+      const cellHpx = Math.max(12, nh * refPageH - 2);
+      let curFontPx = fontSizeRatio * refPageH;
+      let guard = 0;
+      while (guard < 12) {
+        const estLines = estimateWrappedLineCount(b.text, docFont, curFontPx, Boolean(isBold), cellWpx);
+        const estH = estLines * curFontPx * 1.16;
+        if (estH <= cellHpx + 1 || curFontPx <= refPageH * 0.0068) break;
+        curFontPx *= 0.92;
+        guard += 1;
+      }
+      fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
+    }
+
+    const lineHeightRatio =
+      !inTable && isParagraph && Number(b.lineStepRatio) > 0
+        ? Math.max(fontSizeRatio * 1.12, Math.min(fontSizeRatio * 2.0, Number(b.lineStepRatio)))
+        : inTable
+        ? fontSizeRatio * 1.16
+        : null;
 
     state.annotations.push({
       id: genId(),
@@ -1633,7 +1684,16 @@ async function convertSinglePageSpecToEditable(pageSpec) {
       x: nx,
       y: ny,
       bgW: nw,
-      bgH: Math.max(nh, fontSizeRatio * 1.18),
+      bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.18),
+      ...(inTable
+        ? {
+            inTable: true,
+            cellX: nx,
+            cellY: ny,
+            cellW: nw,
+            cellH: nh,
+          }
+        : {}),
       text: b.text,
       fontFamily: docFont,
       fontSizeRatio,
@@ -1972,7 +2032,8 @@ function renderAnnotations() {
       el.classList.add('ed-ann-text');
       if (ann.origin === 'ocr-converted') el.classList.add('is-converted');
       if (ann.isParagraph) el.classList.add('is-paragraph');
-      const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
+      if (ann.inTable) el.classList.add('in-table');
+      const pxSize = Math.max(7, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
       el.style.fontFamily = getFontCss(ann.fontFamily);
       el.style.fontSize = `${pxSize}px`;
       el.style.color = ann.color || '#141414';
@@ -1981,6 +2042,8 @@ function renderAnnotations() {
       el.style.textAlign = ann.align || 'left';
       if (ann.lineHeightRatio && ann.lineHeightRatio > 0) {
         el.style.lineHeight = `${ann.lineHeightRatio * state.pageHeightPx}px`;
+      } else if (ann.inTable) {
+        el.style.lineHeight = '1.16';
       } else if (ann.isParagraph) {
         el.style.lineHeight = '1.38';
       }
@@ -1988,14 +2051,20 @@ function renderAnnotations() {
         el.style.backgroundColor = ann.bgColor;
       }
       if (ann.bgW) {
-        if (ann.isParagraph) {
-          // Fixed column width enables real paragraph word-wrap & reflow like Nitro PDF!
+        if (ann.inTable || ann.isParagraph) {
+          // Fixed column/cell width enables real word-wrap & keeps table borders 100% clean!
           el.style.width = `${ann.bgW * state.pageWidthPx}px`;
         } else {
           el.style.minWidth = `${ann.bgW * state.pageWidthPx}px`;
         }
       }
-      if (ann.bgH) el.style.minHeight = `${ann.bgH * state.pageHeightPx}px`;
+      if (ann.bgH) {
+        if (ann.inTable) {
+          el.style.height = `${ann.bgH * state.pageHeightPx}px`;
+        } else {
+          el.style.minHeight = `${ann.bgH * state.pageHeightPx}px`;
+        }
+      }
       el.textContent = ann.text || 'Teks baru';
       el.addEventListener('dblclick', (e) => {
         e.stopPropagation();
