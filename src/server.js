@@ -701,12 +701,13 @@ if (require.main === module) {
           ? `MySQL (${dbHealth.host}/${dbHealth.database}, status: ${dbHealth.ok ? 'OK' : 'ERROR - ' + dbHealth.error})`
           : 'Memory (dev)';
       console.log(
-        `[Kompress Studio] Aktif di http://0.0.0.0:${config.port} | Engines: GS=${engines.ghostscript} PDF=${engines.pdftoppm} QPDF=${engines.qpdf} LO=${engines.libreoffice} OCR=${engines.tesseract} | Storage: ${storageLabel} | DB: ${dbLabel}`
+        `[Kompress Studio] Aktif di http://0.0.0.0:${config.port} | Engines: GS=${engines.ghostscript} PDF=${engines.pdftoppm} QPDF=${engines.qpdf} LO=${engines.libreoffice} OCR=${engines.ocrEngine || 'off'}(RapidOCR=${engines.rapidocr},Tess=${engines.tesseract}) | Storage: ${storageLabel} | DB: ${dbLabel}`
       );
     });
 
     const shutdown = () => {
       console.log('[Kompress] Menutup server...');
+      try { require('./services/rapidOcr').shutdownWorker(); } catch {}
       server.close(async () => {
         await defaultDb.close().catch(() => {});
         process.exit(0);

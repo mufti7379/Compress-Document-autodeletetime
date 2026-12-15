@@ -61,6 +61,8 @@ services:
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       SERPER_API_KEY: ${SERPER_API_KEY:-}
       WEB_SEARCH_MAX_RESULTS: ${WEB_SEARCH_MAX_RESULTS:-4}
+      OCR_ENGINE: ${OCR_ENGINE:-auto}
+      RAPIDOCR_IDLE_MS: ${RAPIDOCR_IDLE_MS:-120000}
     ports:
       # Default hanya bind ke localhost VPS agar aman di belakang Nginx/Caddy
       # dan tidak bentrok dengan port 80/443 atau project Docker lainnya.
@@ -69,8 +71,8 @@ services:
       - kompress_tmp:/app/tmp
     networks:
       - kompress_internal
-    # Batasi resource agar kompresi & konversi LibreOffice tidak mengganggu project lain di VPS
-    mem_limit: ${MEM_LIMIT:-1536m}
+    # Batasi resource agar kompresi, RapidOCR ONNX, & LibreOffice tidak mengganggu project lain di VPS
+    mem_limit: ${MEM_LIMIT:-2048m}
     cpus: ${CPU_LIMIT:-1.5}
     security_opt:
       - no-new-privileges:true

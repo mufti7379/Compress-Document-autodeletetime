@@ -7,6 +7,7 @@ const { promisify } = require('util');
 const sharp = require('sharp');
 const { PDFDocument, StandardFonts, rgb, degrees } = require('pdf-lib');
 const googleFonts = require('./googleFonts');
+const rapidOcr = require('./rapidOcr');
 const { ensureMinPdfVersion } = require('./pdfCompressor');
 
 let fontkit = null;
@@ -37,12 +38,13 @@ async function detectBinary(key, candidates, versionArg = '--version') {
 
 async function detectEngines() {
   const isWin = process.platform === 'win32';
-  const [ghostscript, pdftoppm, qpdf, libreoffice, tesseract] = await Promise.all([
+  const [ghostscript, pdftoppm, qpdf, libreoffice, tesseract, rapid] = await Promise.all([
     detectBinary('gs', isWin ? ['gswin64c', 'gswin32c', 'gs'] : ['gs'], '--version'),
     detectBinary('pdftoppm', ['pdftoppm'], '-v'),
     detectBinary('qpdf', ['qpdf'], '--version'),
     detectBinary('soffice', isWin ? ['soffice', 'soffice.exe'] : ['soffice', 'libreoffice'], '--version'),
     detectBinary('tesseract', ['tesseract'], '--version'),
+    rapidOcr.detectRapidOcr(),
   ]);
   return {
     ghostscript: Boolean(ghostscript),
@@ -50,7 +52,16 @@ async function detectEngines() {
     qpdf: Boolean(qpdf),
     libreoffice: Boolean(libreoffice),
     tesseract: Boolean(tesseract),
-    bins: { ghostscript, pdftoppm, qpdf, libreoffice, tesseract },
+    rapidocr: Boolean(rapid && rapid.available),
+    ocrEngine: rapid && rapid.available ? 'rapidocr' : tesseract ? 'tesseract' : null,
+    bins: {
+      ghostscript,
+      pdftoppm,
+      qpdf,
+      libreoffice,
+      tesseract,
+      rapidocrPython: rapid && rapid.available ? rapid.pythonBin : null,
+    },
   };
 }
 
@@ -1094,8 +1105,8 @@ async function pdfToWord(buffer) {
       // pdftotext unavailable (e.g. local Windows dev); try LibreOffice directly
     }
 
-    // Path A: Scanned PDF -> Full ALL-PAGES OCR + Real Word Tables -> HTML -> DOCX!
-    if (isScannedPdf && engines.bins.pdftoppm && engines.bins.tesseract) {
+    // Path A: Scanned PDF -> Full ALL-PAGES OCR (RapidOCR PP-OCRv5/v4 preferred, Tesseract fallback) + Real Word Tables -> HTML -> DOCX!
+    if (isScannedPdf && engines.bins.pdftoppm && (engines.rapidocr || engines.bins.tesseract)) {
       const imgPrefix = path.join(workDir, 'wpage');
       await execFileAsync(engines.bins.pdftoppm, ['-png', '-r', '240', inputPath, imgPrefix], {
         timeout: 240000,
@@ -1107,9 +1118,11 @@ async function pdfToWord(buffer) {
 
       if (pageImages.length > 0) {
         const ocrPages = [];
+        let usedOcrEngine = engines.rapidocr ? 'rapidocr' : 'tesseract';
         for (let i = 0; i < pageImages.length; i += 1) {
           const imgBuf = await fsp.readFile(path.join(workDir, pageImages[i]));
           const parsed = await ocrImageBoxes(imgBuf, { lang: 'ind+eng' });
+          if (parsed && parsed.engine) usedOcrEngine = parsed.engine;
           ocrPages.push(parsed);
         }
 
@@ -1120,7 +1133,7 @@ async function pdfToWord(buffer) {
         if (docxBuf && docxBuf.length > 500) {
           return {
             buffer: docxBuf,
-            engine: 'tesseract+libreoffice',
+            engine: `${usedOcrEngine}+libreoffice`,
             pageCount: pageImages.length,
             usedOcr: true,
           };
@@ -1149,15 +1162,15 @@ async function pdfToWord(buffer) {
  */
 async function ocrPdf(buffer, options = {}) {
   const engines = await detectEngines();
-  if (!engines.bins.tesseract || (!engines.bins.pdftoppm && !engines.bins.ghostscript)) {
+  if ((!engines.rapidocr && !engines.bins.tesseract) || (!engines.bins.pdftoppm && !engines.bins.ghostscript)) {
     throw new Error(
-      'Fitur OCR membutuhkan Tesseract OCR dan Poppler (pdftoppm). Jalankan melalui Docker untuk mengaktifkannya.'
+      'Fitur OCR membutuhkan RapidOCR / Tesseract OCR dan Poppler (pdftoppm). Jalankan melalui Docker untuk mengaktifkannya.'
     );
   }
 
   const allowedLangs = new Set(['ind+eng', 'ind', 'eng']);
   const lang = allowedLangs.has(options.lang) ? options.lang : 'ind+eng';
-  const dpi = Math.max(150, Math.min(300, Number(options.dpi || 200)));
+  const dpi = Math.max(150, Math.min(300, Number(options.dpi || 220)));
 
   let targetBuffer = buffer;
   if (options.pages && String(options.pages).trim()) {
@@ -1186,23 +1199,66 @@ async function ocrPdf(buffer, options = {}) {
 
     const mergedPdf = await PDFDocument.create();
     const extractedParts = [];
+    let usedEngine = engines.rapidocr ? 'rapidocr' : 'tesseract';
 
-    for (let i = 0; i < pageImages.length; i += 1) {
-      const imgPath = path.join(workDir, pageImages[i]);
-      const outBase = path.join(workDir, `ocr-${i + 1}`);
-      await execFileAsync(
-        engines.bins.tesseract,
-        [imgPath, outBase, '-l', lang, 'pdf', 'txt'],
-        { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
-      );
+    if (engines.rapidocr) {
+      const hiddenFont = await mergedPdf.embedFont(StandardFonts.Helvetica);
+      for (let i = 0; i < pageImages.length; i += 1) {
+        const imgPath = path.join(workDir, pageImages[i]);
+        const imgBuf = await fsp.readFile(imgPath);
+        const parsed = await ocrImageBoxes(imgBuf, { lang });
+        if (parsed && parsed.engine) usedEngine = parsed.engine;
 
-      const pagePdfBuf = await fsp.readFile(`${outBase}.pdf`);
-      const pageTxt = await fsp.readFile(`${outBase}.txt`, 'utf8').catch(() => '');
-      extractedParts.push(`--- Halaman ${i + 1} ---\n${pageTxt.trim()}`);
+        // Embed crisp JPEG/PNG page image + invisible selectable text layer at exact RapidOCR coordinates
+        const meta = await sharp(imgBuf, { failOn: 'none' }).metadata();
+        const pxW = Math.max(1, Number(meta.width) || 1200);
+        const pxH = Math.max(1, Number(meta.height) || 1700);
+        const ptW = (pxW * 72) / dpi;
+        const ptH = (pxH * 72) / dpi;
+        const jpgBuf = await sharp(imgBuf, { failOn: 'none' })
+          .flatten({ background: '#ffffff' })
+          .jpeg({ quality: 88, mozjpeg: true })
+          .toBuffer();
+        const embeddedImg = await mergedPdf.embedJpg(jpgBuf);
+        const page = mergedPdf.addPage([ptW, ptH]);
+        page.drawImage(embeddedImg, { x: 0, y: 0, width: ptW, height: ptH });
 
-      const loaded = await PDFDocument.load(pagePdfBuf, { ignoreEncryption: true });
-      const copied = await mergedPdf.copyPages(loaded, loaded.getPageIndices());
-      for (const p of copied) mergedPdf.addPage(p);
+        for (const blk of parsed.blocks || []) {
+          const cleanTxt = sanitizePdfText(blk.text || '').replace(/\s+/g, ' ').trim();
+          if (!cleanTxt) continue;
+          const sz = Math.max(6, Math.min(48, Number(blk.fontH || 0.013) * ptH * 0.92));
+          const xPt = clamp01(blk.x) * ptW;
+          const yPt = Math.max(2, (1 - clamp01(blk.y)) * ptH - sz * 0.85);
+          page.drawText(cleanTxt, {
+            x: xPt,
+            y: yPt,
+            size: sz,
+            font: hiddenFont,
+            color: rgb(0, 0, 0),
+            opacity: 0,
+          });
+        }
+
+        extractedParts.push(`--- Halaman ${i + 1} ---\n${(parsed.fullText || '').trim()}`);
+      }
+    } else {
+      for (let i = 0; i < pageImages.length; i += 1) {
+        const imgPath = path.join(workDir, pageImages[i]);
+        const outBase = path.join(workDir, `ocr-${i + 1}`);
+        await execFileAsync(
+          engines.bins.tesseract,
+          [imgPath, outBase, '-l', lang, 'pdf', 'txt'],
+          { timeout: 120000, maxBuffer: 10 * 1024 * 1024 }
+        );
+
+        const pagePdfBuf = await fsp.readFile(`${outBase}.pdf`);
+        const pageTxt = await fsp.readFile(`${outBase}.txt`, 'utf8').catch(() => '');
+        extractedParts.push(`--- Halaman ${i + 1} ---\n${pageTxt.trim()}`);
+
+        const loaded = await PDFDocument.load(pagePdfBuf, { ignoreEncryption: true });
+        const copied = await mergedPdf.copyPages(loaded, loaded.getPageIndices());
+        for (const p of copied) mergedPdf.addPage(p);
+      }
     }
 
     const rawSearchableBuf = Buffer.from(await mergedPdf.save({ useObjectStreams: true }));
@@ -1216,7 +1272,7 @@ async function ocrPdf(buffer, options = {}) {
       textPreview: fullText.slice(0, 1500),
       pageCount: pageImages.length,
       lang,
-      engine: 'tesseract',
+      engine: usedEngine,
     };
   } finally {
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -1689,11 +1745,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   const lines = String(tsvText || '').split(/\r?\n/);
   let pageW = Math.max(1, Number(fallbackWidth) || 1000);
   let pageH = Math.max(1, Number(fallbackHeight) || 1414);
-  const vLines = gridLines && Array.isArray(gridLines.vLines) ? gridLines.vLines : [];
-  const hLines = gridLines && Array.isArray(gridLines.hLines) ? gridLines.hLines : [];
-
-  const allWords = [];
-  const wordCandidates = [];
+  const rawWords = [];
 
   for (let i = 1; i < lines.length; i += 1) {
     const raw = lines[i];
@@ -1714,8 +1766,32 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       pageH = height;
       continue;
     }
-
     if (level !== 5 || !text) continue;
+    rawWords.push({ left, top, width, height, conf, text });
+  }
+
+  return parseWordBoxesToBlocks(rawWords, pageW, pageH, gridLines);
+}
+
+function parseWordBoxesToBlocks(rawWords, fallbackWidth = 1000, fallbackHeight = 1414, gridLines = null) {
+  const pageW = Math.max(1, Number(fallbackWidth) || 1000);
+  const pageH = Math.max(1, Number(fallbackHeight) || 1414);
+  const vLines = gridLines && Array.isArray(gridLines.vLines) ? gridLines.vLines : [];
+  const hLines = gridLines && Array.isArray(gridLines.hLines) ? gridLines.hLines : [];
+
+  const allWords = [];
+  const wordCandidates = [];
+
+  for (const rw of rawWords || []) {
+    if (!rw) continue;
+    const left = Number(rw.left);
+    const top = Number(rw.top);
+    const width = Number(rw.width);
+    const height = Number(rw.height);
+    const conf = Number(rw.conf);
+    const text = String(rw.text || '').trim();
+
+    if (!text) continue;
     if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 1 || height <= 2) continue;
     if (height > pageH * 0.22 || width > pageW * 0.98) continue;
 
@@ -2225,9 +2301,9 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
  */
 async function ocrImageBoxes(imageBuffer, options = {}) {
   const engines = await detectEngines();
-  if (!engines.bins.tesseract) {
+  if (!engines.rapidocr && !engines.bins.tesseract) {
     throw new Error(
-      'Fitur OCR Teks membutuhkan Tesseract OCR. Jalankan aplikasi melalui Docker agar OCR aktif.'
+      'Fitur OCR Teks membutuhkan RapidOCR atau Tesseract OCR. Jalankan aplikasi melalui Docker agar OCR aktif.'
     );
   }
 
@@ -2242,7 +2318,7 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
   const imgPath = path.join(workDir, 'page.png');
 
   try {
-    // 1. Gentle preprocessing: fade light watermarks softly without breaking 8pt strokes
+    // 1. Gentle grayscale copy for skew-tolerant table grid line detection (~20ms)
     const pngBuf = await sharp(imageBuffer, { failOn: 'none' })
       .flatten({ background: '#ffffff' })
       .greyscale()
@@ -2251,14 +2327,50 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
       .png({ compressionLevel: 3 })
       .toBuffer();
 
-    // 2. Detect skew-tolerant table grid lines FIRST (~20ms)
     const gridLines = await detectTableGridLines(pngBuf);
 
-    // 3. Erase table borders on a temporary OCR-only copy so borders NEVER touch/corrupt letters or digits!
+    // 2. PRIMARY ENGINE: RapidOCR (PP-OCRv5/v4 ONNX) + Table-Border Cross-Splitting (Rp 0 API cost!)
+    if (engines.rapidocr && options.forceEngine !== 'tesseract') {
+      try {
+        // Feed natural flattened color PNG to PP-OCRv5/v4 (preserves subtle antialiasing for 8pt fonts)
+        const naturalPng = await sharp(imageBuffer, { failOn: 'none' })
+          .flatten({ background: '#ffffff' })
+          .png({ compressionLevel: 3 })
+          .toBuffer();
+        const rapidPath = path.join(workDir, 'rapid.png');
+        await fsp.writeFile(rapidPath, naturalPng);
+
+        const rapidRes = await rapidOcr.runRapidOcrImage(rapidPath, gridLines);
+        const parsed = parseWordBoxesToBlocks(
+          rapidRes.words || [],
+          rapidRes.width || imgW,
+          rapidRes.height || imgH,
+          gridLines
+        );
+        return {
+          width: parsed.width,
+          height: parsed.height,
+          pageBodyFontH: parsed.pageBodyFontH,
+          pageTableFontH: parsed.pageTableFontH,
+          tableDetected: parsed.tableDetected,
+          skewDeg: parsed.skewDeg,
+          lang,
+          blocks: parsed.blocks,
+          sampleWords: parsed.sampleWords,
+          blockCount: parsed.blocks.length,
+          fullText: parsed.fullText,
+          engine: rapidRes.engine || 'rapidocr',
+        };
+      } catch (rapidErr) {
+        if (!engines.bins.tesseract) throw rapidErr;
+        console.warn('[Kompress] RapidOCR fallback ke Tesseract:', rapidErr.message);
+      }
+    }
+
+    // 3. FALLBACK ENGINE: Tesseract LSTM with border-erased copy
     const ocrReadyBuf = await eraseTableBordersForOcr(pngBuf, gridLines);
     await fsp.writeFile(imgPath, ocrReadyBuf);
 
-    // 4. Run Tesseract LSTM neural engine at 300 DPI with interword spacing preserved
     const tsvResult = await execFileAsync(
       engines.bins.tesseract,
       [
@@ -2830,6 +2942,7 @@ module.exports = {
   pdfToWord,
   ocrPdf,
   detectTableGridLines,
+  parseWordBoxesToBlocks,
   parseTesseractTsvToBlocks,
   ocrImageBoxes,
 };
