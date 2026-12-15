@@ -286,15 +286,15 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
   const scaleXDisp = state.pageWidthPx / Math.max(1, cw);
   const scaleYDisp = state.pageHeightPx / Math.max(1, ch);
 
-  let finalInkColor = '#111111';
+  let finalInkColor = '#141414';
   if (inkColorCnt > 0) {
     const ir = inkR / inkColorCnt;
     const ig = inkG / inkColorCnt;
     const ib = inkB / inkColorCnt;
     const iLuma = 0.299 * ir + 0.587 * ig + 0.114 * ib;
     const iChroma = Math.max(ir, ig, ib) - Math.min(ir, ig, ib);
-    // Keep neutral black document ink crisp & rich instead of washed-out gray
-    finalInkColor = iLuma <= 70 && iChroma <= 14 ? '#111111' : rgbToHex(ir, ig, ib);
+    // Keep neutral black/dark-gray print ink sharp (tolerant of JPEG / subpixel color fringing!)
+    finalInkColor = iLuma <= 92 && iChroma <= 36 ? '#141414' : rgbToHex(ir, ig, ib);
   }
 
   return {
@@ -311,46 +311,208 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
   };
 }
 
+const VISUAL_FONT_CANDIDATES = [
+  { family: 'Bookman Old Style', css: FONT_CSS_MAP['bookman old style'] },
+  { family: 'times', css: FONT_CSS_MAP.times },
+  { family: 'helvetica', css: FONT_CSS_MAP.helvetica },
+  { family: 'Libre Baskerville', css: '"Libre Baskerville", Georgia, serif' },
+  { family: 'courier', css: FONT_CSS_MAP.courier },
+];
+
+let fontMatchCanvasEl = null;
+
 /**
- * Analyze up to 12 representative OCR blocks on the current scanned page to determine
- * the document's dominant font family consistently (e.g., Bookman Old Style for Indonesian SK/UU,
- * Times New Roman for narrow serif, or Helvetica/Arial for sans-serif).
+ * Convert an ImageData patch into a tight-trimmed, L2-normalized ink mask (gridW × gridH)
+ * plus its exact tight aspect ratio (tightW / tightH) for 2D visual template matching.
  */
-function detectPageDominantFont(blocks) {
+function buildNormalizedInkMaskFromRgba(data, w, h, gridW = 48, gridH = 20) {
+  let maxLuma = 0;
+  let minLuma = 255;
+  for (let i = 0; i < data.length; i += 4) {
+    const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    if (luma > maxLuma) maxLuma = luma;
+    if (luma < minLuma) minLuma = luma;
+  }
+  const span = maxLuma - minLuma;
+  if (span < 30) return null;
+
+  let tTop = h; let tBot = -1; let tLeft = w; let tRight = -1;
+  const inkMap = new Float32Array(w * h);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      const luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+      const v = Math.max(0, Math.min(1, (maxLuma - luma) / span));
+      const clean = v > 0.24 ? v : 0;
+      inkMap[y * w + x] = clean;
+      if (clean > 0.28) {
+        if (y < tTop) tTop = y;
+        if (y > tBot) tBot = y;
+        if (x < tLeft) tLeft = x;
+        if (x > tRight) tRight = x;
+      }
+    }
+  }
+
+  if (tBot <= tTop + 2 || tRight <= tLeft + 4) return null;
+  const tightW = tRight - tLeft + 1;
+  const tightH = tBot - tTop + 1;
+
+  const vec = new Float32Array(gridW * gridH);
+  let normSq = 0;
+  for (let gy = 0; gy < gridH; gy += 1) {
+    const sy = tTop + ((gy + 0.5) / gridH) * tightH;
+    const sy0 = Math.min(h - 1, Math.max(0, Math.floor(sy)));
+    for (let gx = 0; gx < gridW; gx += 1) {
+      const sx = tLeft + ((gx + 0.5) / gridW) * tightW;
+      const sx0 = Math.min(w - 1, Math.max(0, Math.floor(sx)));
+      const val = inkMap[sy0 * w + sx0];
+      vec[gy * gridW + gx] = val;
+      normSq += val * val;
+    }
+  }
+
+  const norm = Math.sqrt(normSq);
+  if (norm < 1e-4) return null;
+  for (let i = 0; i < vec.length; i += 1) vec[i] /= norm;
+
+  return { vec, aspect: tightW / tightH };
+}
+
+function extractScanWordMask(word) {
+  if (!els.pdfCanvas || !els.pdfCanvas.width || !els.pdfCanvas.height) return null;
+  const cw = els.pdfCanvas.width;
+  const ch = els.pdfCanvas.height;
+  const x0 = Math.max(0, Math.floor(clamp01(word.x) * cw) - 2);
+  const y0 = Math.max(0, Math.floor(clamp01(word.y) * ch) - 2);
+  const x1 = Math.min(cw, Math.ceil((clamp01(word.x) + Number(word.w || 0)) * cw) + 2);
+  const y1 = Math.min(ch, Math.ceil((clamp01(word.y) + Number(word.h || 0)) * ch) + 2);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 10 || h < 6) return null;
+  try {
+    const ctx = els.pdfCanvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.getImageData(x0, y0, w, h);
+    return buildNormalizedInkMaskFromRgba(img.data, w, h);
+  } catch {
+    return null;
+  }
+}
+
+function renderCandidateWordMask(wordText, fontCss, bold = false) {
+  if (!fontMatchCanvasEl) {
+    fontMatchCanvasEl = document.createElement('canvas');
+    fontMatchCanvasEl.width = 420;
+    fontMatchCanvasEl.height = 90;
+  }
+  const c = fontMatchCanvasEl;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#000000';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `${bold ? '700 ' : '400 '}42px ${fontCss}`;
+  ctx.fillText(wordText, 12, 62);
+  const measuredW = Math.min(c.width, Math.ceil(ctx.measureText(wordText).width) + 28);
+  const img = ctx.getImageData(0, 0, Math.max(24, measuredW), c.height);
+  return buildNormalizedInkMaskFromRgba(img.data, Math.max(24, measuredW), c.height);
+}
+
+function compareInkMasks(scanMask, candMask) {
+  if (!scanMask || !candMask) return 0;
+  let dot = 0;
+  for (let i = 0; i < scanMask.vec.length; i += 1) {
+    dot += scanMask.vec[i] * candMask.vec[i];
+  }
+  const aspectDiff = Math.abs(scanMask.aspect - candMask.aspect) / Math.max(scanMask.aspect, candMask.aspect, 0.1);
+  const aspectSim = Math.max(0, 1 - aspectDiff);
+  return dot * 0.72 + aspectSim * 0.28;
+}
+
+/**
+ * Visually identify the exact font family of a scanned page by rendering real OCR sample words
+ * in candidate fonts (Bookman Old Style, Times New Roman, Arial/Helvetica, Libre Baskerville, Courier)
+ * and computing 2D pixel + aspect similarity directly against the scanned page canvas!
+ */
+async function detectPageDominantFont(blocks, sampleWords = []) {
+  // Ensure Bookman Old Style & Libre Baskerville web fonts are loaded BEFORE comparing pixels!
+  await Promise.allSettled([
+    ensureGoogleFontLoaded('Bookman Old Style'),
+    ensureGoogleFontLoaded('Libre Baskerville'),
+  ]);
+
+  // Build list of crisp single words to match (prefer server Tesseract word boxes; fallback to 1-word blocks)
+  const wordsToTest = [];
+  if (Array.isArray(sampleWords) && sampleWords.length > 0) {
+    for (const sw of sampleWords) {
+      if (sw && sw.text && /^[A-Za-z]{4,24}$/.test(sw.text)) wordsToTest.push(sw);
+      if (wordsToTest.length >= 9) break;
+    }
+  }
+  if (wordsToTest.length < 3 && Array.isArray(blocks)) {
+    for (const b of blocks) {
+      const txt = String(b.text || '').trim();
+      if (/^[A-Za-z]{4,24}$/.test(txt)) {
+        wordsToTest.push({ text: txt, x: b.x ?? b.nx, y: b.y ?? b.ny, w: b.w ?? b.nw, h: b.h ?? b.nh });
+      }
+      if (wordsToTest.length >= 8) break;
+    }
+  }
+
+  const scanMasks = [];
+  for (const w of wordsToTest) {
+    const mask = extractScanWordMask(w);
+    if (mask) scanMasks.push({ text: w.text, mask });
+  }
+
+  if (scanMasks.length >= 1) {
+    const scores = new Map();
+    for (const cand of VISUAL_FONT_CANDIDATES) {
+      let totalScore = 0;
+      for (const item of scanMasks) {
+        const regMask = renderCandidateWordMask(item.text, cand.css, false);
+        const boldMask = renderCandidateWordMask(item.text, cand.css, true);
+        const sReg = compareInkMasks(item.mask, regMask);
+        const sBold = compareInkMasks(item.mask, boldMask);
+        totalScore += Math.max(sReg, sBold);
+      }
+      scores.set(cand.family, totalScore / scanMasks.length);
+    }
+
+    let bestFamily = 'Bookman Old Style';
+    let bestScore = -1;
+    for (const [fam, sc] of scores.entries()) {
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestFamily = fam;
+      }
+    }
+    return bestFamily;
+  }
+
+  // Fallback to whole-block pixel heuristic only if no clean alphabetic sample words exist
   if (!Array.isArray(blocks) || blocks.length === 0) return 'Bookman Old Style';
-  const candidates = blocks
-    .filter((b) => String(b.text || '').trim().length >= 8)
-    .sort((a, b) => String(b.text || '').length - String(a.text || '').length)
-    .slice(0, 12);
-  const sampleSet = candidates.length >= 3 ? candidates : blocks.slice(0, 10);
-
-  const serifRatios = [];
-  const aspects = [];
+  const sampleSet = blocks.slice(0, 8);
   let serifVotes = 0;
-
+  let validCnt = 0;
+  const aspects = [];
   for (const b of sampleSet) {
-    const nx = clamp01(b.x ?? b.nx);
-    const ny = clamp01(b.y ?? b.ny);
-    const nw = Math.max(0.02, Number(b.w ?? b.nw) || 0.05);
-    const nh = Math.max(0.01, Number(b.h ?? b.nh) || 0.018);
-    const st = analyzeCanvasBoxStyle(nx, ny, nw, nh, b.text);
+    const st = analyzeCanvasBoxStyle(
+      clamp01(b.x ?? b.nx),
+      clamp01(b.y ?? b.ny),
+      Math.max(0.02, Number(b.w ?? b.nw) || 0.05),
+      Math.max(0.01, Number(b.h ?? b.nh) || 0.018),
+      b.text
+    );
     if (!st.valid) continue;
-    serifRatios.push(st.serifRatio);
-    if (String(b.text || '').trim().length >= 6) aspects.push(st.charAspect);
-    if (st.serifRatio >= 1.11) serifVotes += 1;
+    validCnt += 1;
+    aspects.push(st.charAspect);
+    if (st.serifRatio >= 1.1) serifVotes += 1;
   }
-
-  if (serifRatios.length === 0) return 'Bookman Old Style';
-  serifRatios.sort((a, b) => a - b);
+  if (validCnt === 0) return 'Bookman Old Style';
   aspects.sort((a, b) => a - b);
-  const medSerif = serifRatios[Math.floor(serifRatios.length / 2)];
-  const medAspect = aspects.length > 0 ? aspects[Math.floor(aspects.length / 2)] : 0.6;
-  const isSerif = serifVotes / serifRatios.length >= 0.42 || medSerif >= 1.12;
-
-  if (isSerif) {
-    // Bookman Old Style has distinctly wider character proportions than Times New Roman
-    return medAspect >= 0.56 ? 'Bookman Old Style' : 'times';
-  }
+  const medAspect = aspects[Math.floor(aspects.length / 2)] || 0.58;
+  if (serifVotes / validCnt >= 0.4) return medAspect >= 0.56 ? 'Bookman Old Style' : 'times';
   return 'helvetica';
 }
 
@@ -491,6 +653,7 @@ const state = {
   // Find across pages & Live OCR boxes cache
   pageTextCache: new Map(),
   ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH }]
+  ocrSampleWordsCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h }]
   pageFontCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> detected dominant font family
   ocrBusy: false,
   findMatches: [], // [{ pageIdx, count }]
@@ -778,6 +941,7 @@ async function openPdfFile(file) {
     state.dirty = false;
     state.pageTextCache.clear();
     state.ocrBoxesCache.clear();
+    state.ocrSampleWordsCache.clear();
     state.pageFontCache.clear();
     state.findMatches = [];
     if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
@@ -860,7 +1024,8 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
     if (Array.isArray(cachedOcrBlocks) && cachedOcrBlocks.length > 0) {
       let pageDomFont = state.pageFontCache.get(ocrKey);
       if (!pageDomFont) {
-        pageDomFont = detectPageDominantFont(cachedOcrBlocks);
+        const cachedSamples = state.ocrSampleWordsCache.get(ocrKey) || [];
+        pageDomFont = await detectPageDominantFont(cachedOcrBlocks, cachedSamples);
         state.pageFontCache.set(ocrKey, pageDomFont);
         ensureGoogleFontLoaded(pageDomFont).catch(() => {});
       }
@@ -1101,9 +1266,20 @@ async function runOcrOnCurrentPage() {
     }
 
     state.ocrBoxesCache.set(ocrKey, blocks);
-    const detectedFont = detectPageDominantFont(blocks);
+    const sampleWords = Array.isArray(data.sampleWords) ? data.sampleWords : [];
+    state.ocrSampleWordsCache.set(ocrKey, sampleWords);
+    const detectedFont = await detectPageDominantFont(blocks, sampleWords);
     state.pageFontCache.set(ocrKey, detectedFont);
     await ensureGoogleFontLoaded(detectedFont);
+    // Sync ribbon font selector immediately so user sees the auto-detected font!
+    state.fontFamily = detectedFont;
+    if (els.fontFamilySelect) {
+      const hasOpt = Array.from(els.fontFamilySelect.options).some(
+        (o) => o.value.toLowerCase() === String(detectedFont).toLowerCase()
+      );
+      if (!hasOpt) addCustomFontOption(detectedFont);
+      els.fontFamilySelect.value = detectedFont;
+    }
     if (data.fullText) {
       state.pageTextCache.set(pageSpec.id, data.fullText);
     }
@@ -1117,7 +1293,7 @@ async function runOcrOnCurrentPage() {
         ? 'Helvetica / Arial'
         : detectedFont;
     showToast(
-      `OCR selesai! ${blocks.length} baris teks terdeteksi (gaya font cocok otomatis: ${fontLabel}).`,
+      `OCR selesai! ${blocks.length} baris teks terdeteksi (Font otomatis: ${fontLabel}).`,
       'success'
     );
   } catch (err) {

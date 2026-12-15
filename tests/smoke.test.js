@@ -990,6 +990,10 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(parsedOcr.blocks[1].text, 'JAKSA AHLI');
     assert.strictEqual(parsedOcr.blocks[2].text, 'S-1 HUKUM');
     assert.ok(parsedOcr.blocks[0].x >= 0 && parsedOcr.blocks[0].x < 1 && parsedOcr.blocks[0].w > 0);
+    assert.ok(
+      Array.isArray(parsedOcr.sampleWords) && parsedOcr.sampleWords.some((w) => w.text === 'Indonesia'),
+      'parseTesseractTsvToBlocks harus mengekspor sampleWords untuk visual font matching'
+    );
 
     const ocrBoxEmptyRes = await fetch(`${baseUrl}/api/pdf/ocr-page-boxes`, { method: 'POST' });
     assert.strictEqual(ocrBoxEmptyRes.status, 400, 'POST /api/pdf/ocr-page-boxes tanpa gambar harus 400');

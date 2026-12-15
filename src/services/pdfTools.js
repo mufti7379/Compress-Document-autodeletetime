@@ -1024,8 +1024,22 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   }
 
   const rawBlocks = [];
+  const wordCandidates = [];
   for (const words of lineGroups.values()) {
     words.sort((a, b) => a.left - b.left);
+    for (const w of words) {
+      if (w.conf >= 70 && /^[A-Za-z]{4,24}$/.test(w.text) && w.width >= 20 && w.height >= 8) {
+        wordCandidates.push({
+          text: w.text,
+          x: Number((w.left / pageW).toFixed(5)),
+          y: Number((w.top / pageH).toFixed(5)),
+          w: Number((w.width / pageW).toFixed(5)),
+          h: Number((w.height / pageH).toFixed(5)),
+          conf: Math.round(w.conf),
+          _score: w.text.length * 10 + w.conf,
+        });
+      }
+    }
     const segs = [];
 
     for (const w of words) {
@@ -1107,10 +1121,23 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   const blocks = rawBlocks.map(({ _sortY, _sortX, ...pub }) => pub);
   const fullText = blocks.map((b) => b.text).join('\n');
 
+  // Top crisp alphabetic words for client-side visual template font auto-detection
+  wordCandidates.sort((a, b) => b._score - a._score);
+  const seenWordTexts = new Set();
+  const sampleWords = [];
+  for (const wc of wordCandidates) {
+    const low = wc.text.toLowerCase();
+    if (seenWordTexts.has(low)) continue;
+    seenWordTexts.add(low);
+    sampleWords.push({ text: wc.text, x: wc.x, y: wc.y, w: wc.w, h: wc.h });
+    if (sampleWords.length >= 12) break;
+  }
+
   return {
     width: pageW,
     height: pageH,
     blocks,
+    sampleWords,
     fullText,
   };
 }
@@ -1157,6 +1184,7 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
       height: parsed.height,
       lang,
       blocks: parsed.blocks,
+      sampleWords: parsed.sampleWords,
       blockCount: parsed.blocks.length,
       fullText: parsed.fullText,
       engine: 'tesseract',
