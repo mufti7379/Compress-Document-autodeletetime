@@ -981,11 +981,13 @@ const els = {
   freeBanner: document.getElementById('edFreeBanner'),
   bannerUpgradeBtn: document.getElementById('edBannerUpgradeBtn'),
   ocrPageBtn: document.getElementById('edOcrPageBtn'),
+  ocrConvertPageBtn: document.getElementById('edOcrConvertPageBtn'),
   ocrAllRibbonBtn: document.getElementById('edOcrAllRibbonBtn'),
   ocrBanner: document.getElementById('edOcrBanner'),
   ocrBannerText: document.getElementById('edOcrBannerText'),
   ocrLangSelect: document.getElementById('edOcrLangSelect'),
   ocrBannerBtn: document.getElementById('edOcrBannerBtn'),
+  ocrConvertPageBannerBtn: document.getElementById('edOcrConvertPageBannerBtn'),
   ocrAllBtn: document.getElementById('edOcrAllBtn'),
   applyFontAllBtn: document.getElementById('edApplyFontAllBtn'),
 
@@ -1156,6 +1158,10 @@ function syncUiState() {
     const hasConvertedHere = Boolean(curSpec && state.convertedPages.has(curSpec.id));
     els.ocrPageBtn.classList.toggle('ocr-ready', hasConvertedHere && !state.ocrBusy);
     els.ocrPageBtn.classList.toggle('ocr-busy', state.ocrBusy);
+  }
+  if (els.ocrConvertPageBtn) {
+    els.ocrConvertPageBtn.disabled = !hasDoc || state.ocrBusy;
+    els.ocrConvertPageBtn.classList.toggle('ocr-busy', state.ocrBusy);
   }
   if (els.ocrAllRibbonBtn) {
     els.ocrAllRibbonBtn.disabled = !hasDoc || state.ocrBusy;
@@ -1705,8 +1711,124 @@ async function runOcrOnCurrentPage() {
 }
 
 /**
- * Mode 2 (Optional): Convert all non-stamped text blocks on the active page into uniform editable vector text.
- * Automatically skips colored stamps/signatures and fits every paragraph/table cell strictly inside its original height!
+ * Reusable single-page full uniform vector conversion using high-DPI OCR,
+ * skew-tolerant table grid, per-page font detection, Row-Height Guard, and colored stamp protection.
+ */
+async function convertPageSpecFullUniform(pageSpec) {
+  const { data, blocks, detectedFont, offCanvas } = await scanPageOcrData(pageSpec);
+  if (blocks.length === 0) {
+    return { count: 0, skippedStamps: 0, detectedFont };
+  }
+
+  const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
+  const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
+  const unifiedBodyFontRatio = Math.max(0.0085, Math.min(0.022, pageBodyWordH / 0.88));
+  const unifiedTableFontRatio = Math.max(0.0068, Math.min(0.016, pageTableWordH / 0.80));
+
+  state.annotations = state.annotations.filter(
+    (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
+  );
+
+  const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
+  const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
+  let skippedStamps = 0;
+  let added = 0;
+
+  for (const b of blocks) {
+    const inTable = Boolean(b.inTable);
+    const nx = clamp01(b.x);
+    const ny = clamp01(b.y);
+    const nw = Math.min(1 - nx, Math.max(0.014, Number(b.w) || 0.04));
+    const nh = Math.min(1 - ny, Math.max(0.011, Number(b.h) || 0.018));
+    const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
+    const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
+    const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
+    const relToBody = blkWordH / Math.max(0.004, baseWordH);
+
+    const sampleH = isParagraph
+      ? Math.min(nh, Math.max(0.011, Number(b.firstLineH) || blkWordH * 1.4))
+      : nh;
+    const sample = analyzeCanvasBoxStyle(nx, ny, nw, sampleH, b.firstLineText || b.text, offCanvas);
+
+    // Protect blue/red stamps & wet signatures (e.g. Minister stamp over name) from being covered!
+    if (sample.hasColoredStamp) {
+      skippedStamps += 1;
+      continue;
+    }
+
+    const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
+    let fontSizeRatio;
+    if (relToBody >= 0.78 && relToBody <= 1.22) {
+      fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
+    } else {
+      const div = inTable ? 0.80 : isAllCaps ? 0.74 : 0.88;
+      fontSizeRatio = Math.max(inTable ? 0.0068 : 0.0085, Math.min(0.038, blkWordH / div));
+    }
+
+    const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
+
+    // Strict Row-Height Guard: ensure NO paragraph or table cell ever wraps beyond its original line count!
+    if (isParagraph && nw > 0.03) {
+      const maxWpx = Math.max(16, nw * refPageW - (inTable ? 6 : 2));
+      const maxLines = Math.max(1, Number(b.lineCount) || 1);
+      const maxBoxHpx = Math.max(12, nh * refPageH + 2);
+      const lhMult = inTable ? 1.16 : 1.30;
+      let curFontPx = fontSizeRatio * refPageH;
+      let guard = 0;
+      while (guard < 14 && curFontPx > Math.max(6.5, refPageH * 0.0068)) {
+        const estLines = estimateWrappedLinesPx(b.text, detectedFont, curFontPx, Boolean(isBold), maxWpx);
+        if (estLines <= maxLines && estLines * curFontPx * lhMult <= maxBoxHpx + 3) break;
+        curFontPx *= 0.94;
+        guard += 1;
+      }
+      fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
+    }
+
+    const lineHeightRatio =
+      !inTable && isParagraph && Number(b.lineStepRatio) > 0
+        ? Math.max(fontSizeRatio * 1.08, Math.min(fontSizeRatio * 1.9, Number(b.lineStepRatio)))
+        : inTable
+        ? fontSizeRatio * 1.16
+        : null;
+
+    state.annotations.push({
+      id: genId(),
+      pageId: pageSpec.id,
+      origin: 'ocr-converted',
+      type: 'text',
+      x: nx,
+      y: ny,
+      bgW: nw,
+      bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.16),
+      ...(inTable
+        ? {
+            inTable: true,
+            cellX: nx,
+            cellY: ny,
+            cellW: nw,
+            cellH: nh,
+          }
+        : {}),
+      text: b.text,
+      fontFamily: detectedFont,
+      fontSizeRatio,
+      color: sample.valid ? sample.inkColor : '#141414',
+      bold: Boolean(isBold),
+      italic: false,
+      bgColor: sample.valid ? sample.bgColor : '#ffffff',
+      align: b.align || 'left',
+      isParagraph,
+      lineHeightRatio,
+    });
+    added += 1;
+  }
+
+  state.convertedPages.add(pageSpec.id);
+  return { count: added, skippedStamps, detectedFont };
+}
+
+/**
+ * Mode 2: Convert all non-stamped text blocks on the active page into uniform editable vector text.
  */
 async function convertCurrentPageFullUniform() {
   if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
@@ -1717,137 +1839,35 @@ async function convertCurrentPageFullUniform() {
   state.ocrBusy = true;
   syncUiState();
 
-  const origAllText = els.ocrAllBtn ? els.ocrAllBtn.textContent : '';
+  const origBtnTxt = els.ocrConvertPageBannerBtn ? els.ocrConvertPageBannerBtn.textContent : '';
   if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = true;
-  if (els.ocrAllBtn) {
-    els.ocrAllBtn.disabled = true;
-    els.ocrAllBtn.textContent = '⏳ Mengonversi halaman...';
+  if (els.ocrConvertPageBannerBtn) {
+    els.ocrConvertPageBannerBtn.disabled = true;
+    els.ocrConvertPageBannerBtn.textContent = '⏳ Mengonversi...';
   }
-  showToast(`Mengonversi teks halaman ${state.currentPageIdx + 1} menjadi teks vektor seragam...`);
+  if (els.ocrAllBtn) els.ocrAllBtn.disabled = true;
+  showToast(`Mengonversi halaman ${state.currentPageIdx + 1} (260 DPI + anti-watermark + tabel miring)...`);
 
   try {
-    const { data, blocks, detectedFont, offCanvas } = await scanPageOcrData(pageSpec);
-    if (blocks.length === 0) {
+    const res = await convertPageSpecFullUniform(pageSpec);
+    if (res.count === 0) {
       showToast('Tidak ada teks yang terbaca pada halaman ini.', 'error');
       return;
     }
 
-    const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
-    const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
-    // True em-size ratio: body words span ~0.88x em (not 0.72!), compact table cells ~0.80x em
-    const unifiedBodyFontRatio = Math.max(0.0085, Math.min(0.022, pageBodyWordH / 0.88));
-    const unifiedTableFontRatio = Math.max(0.0068, Math.min(0.016, pageTableWordH / 0.80));
-
-    state.annotations = state.annotations.filter(
-      (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
-    );
-
-    const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
-    const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
-    let skippedStamps = 0;
-
-    for (const b of blocks) {
-      const inTable = Boolean(b.inTable);
-      const nx = clamp01(b.x);
-      const ny = clamp01(b.y);
-      const nw = Math.min(1 - nx, Math.max(0.014, Number(b.w) || 0.04));
-      const nh = Math.min(1 - ny, Math.max(0.011, Number(b.h) || 0.018));
-      const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
-      const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
-      const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
-      const relToBody = blkWordH / Math.max(0.004, baseWordH);
-
-      const sampleH = isParagraph
-        ? Math.min(nh, Math.max(0.011, Number(b.firstLineH) || blkWordH * 1.4))
-        : nh;
-      const sample = analyzeCanvasBoxStyle(nx, ny, nw, sampleH, b.firstLineText || b.text, offCanvas);
-
-      // Protect blue/red stamps & wet signatures (e.g. Minister stamp over name) from being covered by white box!
-      if (sample.hasColoredStamp) {
-        skippedStamps += 1;
-        continue;
-      }
-
-      const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
-      let fontSizeRatio;
-      if (relToBody >= 0.78 && relToBody <= 1.22) {
-        fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
-      } else {
-        const div = inTable ? 0.80 : isAllCaps ? 0.74 : 0.88;
-        fontSizeRatio = Math.max(inTable ? 0.0068 : 0.0085, Math.min(0.038, blkWordH / div));
-      }
-
-      const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
-
-      // Strict Row-Height Guard: ensure NO paragraph or table cell ever wraps beyond its original line count!
-      if (isParagraph && nw > 0.03) {
-        const maxWpx = Math.max(16, nw * refPageW - (inTable ? 6 : 2));
-        const maxLines = Math.max(1, Number(b.lineCount) || 1);
-        const maxBoxHpx = Math.max(12, nh * refPageH + 2);
-        const lhMult = inTable ? 1.16 : 1.30;
-        let curFontPx = fontSizeRatio * refPageH;
-        let guard = 0;
-        while (guard < 14 && curFontPx > Math.max(6.5, refPageH * 0.0068)) {
-          const estLines = estimateWrappedLinesPx(b.text, detectedFont, curFontPx, Boolean(isBold), maxWpx);
-          if (estLines <= maxLines && estLines * curFontPx * lhMult <= maxBoxHpx + 3) break;
-          curFontPx *= 0.94;
-          guard += 1;
-        }
-        fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
-      }
-
-      const lineHeightRatio =
-        !inTable && isParagraph && Number(b.lineStepRatio) > 0
-          ? Math.max(fontSizeRatio * 1.08, Math.min(fontSizeRatio * 1.9, Number(b.lineStepRatio)))
-          : inTable
-          ? fontSizeRatio * 1.16
-          : null;
-
-      state.annotations.push({
-        id: genId(),
-        pageId: pageSpec.id,
-        origin: 'ocr-converted',
-        type: 'text',
-        x: nx,
-        y: ny,
-        bgW: nw,
-        bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.16),
-        ...(inTable
-          ? {
-              inTable: true,
-              cellX: nx,
-              cellY: ny,
-              cellW: nw,
-              cellH: nh,
-            }
-          : {}),
-        text: b.text,
-        fontFamily: detectedFont,
-        fontSizeRatio,
-        color: sample.valid ? sample.inkColor : '#141414',
-        bold: Boolean(isBold),
-        italic: false,
-        bgColor: sample.valid ? sample.bgColor : '#ffffff',
-        align: b.align || 'left',
-        isParagraph,
-        lineHeightRatio,
-      });
-    }
-
-    state.convertedPages.add(pageSpec.id);
     pushHistory();
     setActiveTool('edit-text');
     await renderThumbnails();
     await renderActivePage();
     const fontLabel =
-      detectedFont === 'times'
+      res.detectedFont === 'times'
         ? 'Times New Roman'
-        : detectedFont === 'helvetica'
+        : res.detectedFont === 'helvetica'
         ? 'Helvetica / Arial'
-        : detectedFont;
-    const stampMsg = skippedStamps > 0 ? ` (${skippedStamps} area stempel/TTD dijaga utuh)` : '';
+        : res.detectedFont;
+    const stampMsg = res.skippedStamps > 0 ? ` (${res.skippedStamps} stempel/TTD dijaga utuh)` : '';
     showToast(
-      `Konversi halaman ${state.currentPageIdx + 1} selesai (${fontLabel})${stampMsg} — klik teks mana saja untuk edit.`,
+      `Halaman ${state.currentPageIdx + 1} dikonversi (${fontLabel})${stampMsg} — klik teks mana saja untuk edit.`,
       'success'
     );
   } catch (err) {
@@ -1855,9 +1875,71 @@ async function convertCurrentPageFullUniform() {
   } finally {
     state.ocrBusy = false;
     if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = false;
+    if (els.ocrConvertPageBannerBtn) {
+      els.ocrConvertPageBannerBtn.disabled = false;
+      els.ocrConvertPageBannerBtn.textContent = origBtnTxt || '✨ Convert Hal.';
+    }
+    if (els.ocrAllBtn) els.ocrAllBtn.disabled = false;
+    syncUiState();
+  }
+}
+
+/**
+ * Mode 3: Convert ALL pages of the PDF (1 -> N) into uniform editable vector text sequentially!
+ * Uses per-page font detection (e.g., Bookman on SK pages, Times on table appendices),
+ * skew-tolerant table grid, Row-Height Guard, and colored stamp/signature protection.
+ */
+async function convertAllPagesFullUniform() {
+  if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
+  commitActiveTextEditor();
+  state.ocrBusy = true;
+  syncUiState();
+
+  const origAllTxt = els.ocrAllBtn ? els.ocrAllBtn.textContent : '';
+  if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = true;
+  if (els.ocrConvertPageBannerBtn) els.ocrConvertPageBannerBtn.disabled = true;
+  if (els.ocrAllBtn) {
+    els.ocrAllBtn.disabled = true;
+    els.ocrAllBtn.textContent = `⏳ 0/${state.pages.length} hal...`;
+  }
+
+  let donePages = 0;
+  let totalBlocks = 0;
+  let totalStamps = 0;
+  try {
+    for (let i = 0; i < state.pages.length; i += 1) {
+      const spec = state.pages[i];
+      if (els.ocrAllBtn) els.ocrAllBtn.textContent = `⏳ Hal. ${i + 1}/${state.pages.length}...`;
+      showToast(`Mengonversi halaman ${i + 1} dari ${state.pages.length} (260 DPI + anti-watermark + tabel)...`);
+      const res = await convertPageSpecFullUniform(spec);
+      if (res.count > 0) {
+        donePages += 1;
+        totalBlocks += res.count;
+        totalStamps += res.skippedStamps;
+      }
+      if (i === state.currentPageIdx) {
+        await renderActivePage();
+      }
+    }
+
+    pushHistory();
+    setActiveTool('edit-text');
+    await renderThumbnails();
+    await renderActivePage();
+    const stampNote = totalStamps > 0 ? ` · ${totalStamps} area stempel/TTD dijaga utuh` : '';
+    showToast(
+      `Convert All selesai! ${donePages}/${state.pages.length} halaman (${totalBlocks} blok${stampNote}) siap diedit & disimpan ke PDF!`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Proses Convert All terhenti.', 'error');
+  } finally {
+    state.ocrBusy = false;
+    if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = false;
+    if (els.ocrConvertPageBannerBtn) els.ocrConvertPageBannerBtn.disabled = false;
     if (els.ocrAllBtn) {
       els.ocrAllBtn.disabled = false;
-      els.ocrAllBtn.textContent = origAllText || '✨ Convert Full Hal.';
+      els.ocrAllBtn.textContent = origAllTxt || '📚 Convert All';
     }
     syncUiState();
   }
@@ -3233,11 +3315,17 @@ if (els.ocrPageBtn) {
 if (els.ocrBannerBtn) {
   els.ocrBannerBtn.addEventListener('click', runOcrOnCurrentPage);
 }
+if (els.ocrConvertPageBtn) {
+  els.ocrConvertPageBtn.addEventListener('click', convertCurrentPageFullUniform);
+}
+if (els.ocrConvertPageBannerBtn) {
+  els.ocrConvertPageBannerBtn.addEventListener('click', convertCurrentPageFullUniform);
+}
 if (els.ocrAllBtn) {
-  els.ocrAllBtn.addEventListener('click', convertCurrentPageFullUniform);
+  els.ocrAllBtn.addEventListener('click', convertAllPagesFullUniform);
 }
 if (els.ocrAllRibbonBtn) {
-  els.ocrAllRibbonBtn.addEventListener('click', convertCurrentPageFullUniform);
+  els.ocrAllRibbonBtn.addEventListener('click', convertAllPagesFullUniform);
 }
 if (els.applyFontAllBtn) {
   els.applyFontAllBtn.addEventListener('click', applyCurrentFontToAllText);

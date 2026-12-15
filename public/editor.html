@@ -65,8 +65,11 @@
           <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Scan OCR presisi (260 DPI + anti-watermark + tabel miring) agar teks bisa diklik-edit tanpa merusak tampilan asli" disabled>
             <span class="ed-ico">🔎</span><span>Scan OCR</span>
           </button>
-          <button id="edOcrAllRibbonBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi seluruh tulisan halaman aktif menjadi teks vektor seragam (otomatis melewati stempel/TTD)" disabled>
+          <button id="edOcrConvertPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi seluruh tulisan halaman aktif menjadi teks vektor seragam (otomatis melewati stempel/TTD)" disabled>
             <span class="ed-ico">✨</span><span>Convert Hal.</span>
+          </button>
+          <button id="edOcrAllRibbonBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi SEMUA halaman PDF sekaligus menjadi teks vektor seragam (font per-halaman + tabel miring + lindungi stempel)" disabled>
+            <span class="ed-ico">📚</span><span>Convert All</span>
           </button>
           <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk menambah teks baru (T)">
             <span class="ed-ico">T</span><span>Type Text</span>
@@ -236,8 +239,9 @@
           <option value="ind">Indonesia</option>
           <option value="eng">English</option>
         </select>
-        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">🔎 Scan OCR (Edit Langsung)</button>
-        <button id="edOcrAllBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">✨ Convert Full Hal.</button>
+        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">🔎 Scan OCR</button>
+        <button id="edOcrConvertPageBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">✨ Convert Hal.</button>
+        <button id="edOcrAllBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">📚 Convert All</button>
       </div>
     </div>
 
@@ -376,6 +380,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-8"></script>
+  <script type="module" src="/editor.js?v=20261215-9"></script>
 </body>
 </html>
