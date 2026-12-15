@@ -966,27 +966,31 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(annRes.status, 200);
     console.log('✓ [PDF Suite] Merge, Images->PDF & Watermark+PageNumbers OK');
 
-    // 6b. Unit + Endpoint check: OCR TSV bounding-box parser (justified lines + table columns) & Bookman font helper
+    // 6b. Unit + Endpoint check: OCR TSV paragraph grouping (justified multi-line paragraph + split table columns) & Bookman font helper
     const { parseTesseractTsvToBlocks } = require('../src/services/pdfTools');
     const googleFontsSvc = require('../src/services/googleFonts');
     assert.strictEqual(googleFontsSvc.isBookmanFamily('Bookman Old Style'), true);
     const sampleTsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
       '1\t1\t0\t0\t0\t0\t0\t0\t1000\t1400\t-1\t',
-      // Line 1: justified paragraph line with wider word gaps (~36px on 20px height) -> must stay 1 unified line!
-      '5\t1\t1\t1\t1\t1\t100\t100\t110\t20\t96\tIndonesia',
-      '5\t1\t1\t1\t1\t2\t246\t100\t80\t20\t95\tTahun',
-      '5\t1\t1\t1\t1\t3\t362\t100\t65\t20\t95\t2023',
-      // Line 2: two table columns far apart (gap 242px) -> must split into 2 separate editable boxes!
-      '5\t1\t2\t1\t1\t1\t80\t300\t90\t20\t92\tJAKSA',
-      '5\t1\t2\t1\t1\t2\t178\t300\t60\t20\t91\tAHLI',
-      '5\t1\t2\t1\t1\t3\t480\t300\t120\t20\t94\tS-1 HUKUM',
+      // Paragraph (2 justified lines in same column, close vertical gap) -> MUST merge into 1 unified paragraph block!
+      '5\t1\t1\t1\t1\t1\t160\t100\t140\t20\t96\tIndonesia',
+      '5\t1\t1\t1\t1\t2\t336\t100\t120\t20\t95\tTahun',
+      '5\t1\t1\t1\t1\t3\t492\t100\t220\t20\t95\t2023',
+      '5\t1\t1\t1\t2\t1\t160\t134\t220\t20\t96\tLembaran',
+      '5\t1\t1\t1\t2\t2\t400\t134\t312\t20\t95\tNegara',
+      // Table row far below (two table columns 242px apart) -> MUST split into 2 separate editable boxes!
+      '5\t1\t2\t1\t1\t1\t80\t360\t90\t20\t92\tJAKSA',
+      '5\t1\t2\t1\t1\t2\t178\t360\t60\t20\t91\tAHLI',
+      '5\t1\t2\t1\t1\t3\t480\t360\t120\t20\t94\tS-1 HUKUM',
       // Giant border artifact -> must be filtered out
       '5\t1\t3\t1\t1\t1\t10\t10\t5\t900\t80\t|',
     ].join('\n');
     const parsedOcr = parseTesseractTsvToBlocks(sampleTsv, 1000, 1400);
-    assert.strictEqual(parsedOcr.blocks.length, 3, 'Harus menghasilkan 3 blok teks (1 baris justified utuh + 2 kolom tabel terpisah)');
-    assert.strictEqual(parsedOcr.blocks[0].text, 'Indonesia Tahun 2023');
+    assert.strictEqual(parsedOcr.blocks.length, 3, 'Harus menghasilkan 3 blok (1 paragraf utuh 2 baris + 2 kolom tabel terpisah)');
+    assert.strictEqual(parsedOcr.blocks[0].text, 'Indonesia Tahun 2023 Lembaran Negara');
+    assert.strictEqual(parsedOcr.blocks[0].lineCount, 2, 'Paragraf 2 baris harus memiliki lineCount=2');
+    assert.ok(parsedOcr.blocks[0].lineStepRatio > 0, 'Paragraf harus mencatat lineStepRatio asli');
     assert.strictEqual(parsedOcr.blocks[1].text, 'JAKSA AHLI');
     assert.strictEqual(parsedOcr.blocks[2].text, 'S-1 HUKUM');
     assert.ok(parsedOcr.blocks[0].x >= 0 && parsedOcr.blocks[0].x < 1 && parsedOcr.blocks[0].w > 0);

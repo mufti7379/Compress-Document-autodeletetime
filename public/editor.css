@@ -858,6 +858,12 @@ body {
   border-radius: 2px;
 }
 
+.ed-ann-text.is-paragraph {
+  overflow-wrap: break-word;
+  word-break: normal;
+  text-justify: inter-word;
+}
+
 .ed-ann-text[contenteditable="true"] {
   outline: 2px dashed var(--ed-primary);
   cursor: text;

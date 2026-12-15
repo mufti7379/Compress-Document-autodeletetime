@@ -1113,12 +1113,156 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
         conf: Math.round(avgConf),
         _sortY: y0,
         _sortX: x0,
+        _rightX: x1,
+        _bottomY: y1,
+        _medianH: medianH,
+        _segCountInLine: segs.length,
+        _parKey: `${seg.words[0]?.parKey || ''}`,
       });
     }
   }
 
   rawBlocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
-  const blocks = rawBlocks.map(({ _sortY, _sortX, ...pub }) => pub);
+
+  // Merge consecutive lines belonging to the same paragraph into ONE unified paragraph block
+  // (just like Nitro PDF / Adobe Acrobat — so editing reflows naturally instead of line-by-line!)
+  const newPointPattern = /^(\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)]|[•\-–—:]|Pasal\s|BAB\s|Menimbang|Mengingat|MEMUTUSKAN|MENETAPKAN|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH)/i;
+  const paragraphs = [];
+
+  for (const ln of rawBlocks) {
+    const isShortMarker = ln.w < 0.1 && ln.text.length <= 6;
+    const isNewPointStart = newPointPattern.test(ln.text);
+    const lnCenter = ln.x + ln.w / 2;
+    const lnCentered = Math.abs(lnCenter - 0.5) <= 0.045 && ln.x >= 0.11 && ln.x + ln.w <= 0.89;
+
+    // Find the best preceding paragraph whose bottom sits right above this line in the same column
+    let bestPar = null;
+    if (!isShortMarker && !isNewPointStart) {
+      for (let pi = paragraphs.length - 1; pi >= 0; pi -= 1) {
+        const cand = paragraphs[pi];
+        if (cand._isShortMarker) continue;
+        const lastLn = cand._lines[cand._lines.length - 1];
+        const gapY = ln._sortY - lastLn._bottomY;
+        const refH = Math.max(lastLn._medianH, ln._medianH, 10);
+        // Stop searching far above
+        if (gapY > refH * 2.2) continue;
+        if (gapY < -refH * 0.35) continue;
+
+        // Font heights must match closely (don't merge heading into body paragraph)
+        const hRatio = Math.min(lastLn._medianH, ln._medianH) / Math.max(lastLn._medianH, ln._medianH, 1);
+        if (hRatio < 0.76) continue;
+
+        // Both centered headings? Allow tight centered multi-line title block!
+        const candCentered = cand._allCentered;
+        if (candCentered && lnCentered && gapY <= refH * 1.15) {
+          bestPar = cand;
+          break;
+        }
+
+        // Standard left/justified paragraph column alignment:
+        // Left edges align closely (or first-line indent within 4.5% of page width),
+        // AND horizontal span overlaps substantially (keeps multi-column tables separate!)
+        const leftDiff = Math.abs(ln.x - cand._baseX);
+        const firstLineIndent = cand._lines.length === 1 && cand.x - ln.x > 0 && cand.x - ln.x <= 0.055;
+        const overlapX = Math.min(cand.x + cand.w, ln.x + ln.w) - Math.max(cand.x, ln.x);
+        const minW = Math.min(cand.w, ln.w);
+        const alignedLeft = leftDiff <= 0.028 || firstLineIndent;
+
+        // Do not merge if previous line ended much shorter than column (likely end of previous paragraph)
+        const prevEndsShort =
+          cand._lines.length >= 2 && lastLn.w < cand.w * 0.68 && /[.;:!?]$/.test(lastLn.text);
+
+        if (
+          !candCentered &&
+          !prevEndsShort &&
+          alignedLeft &&
+          overlapX >= minW * 0.45 &&
+          gapY <= refH * 1.55
+        ) {
+          bestPar = cand;
+          break;
+        }
+      }
+    }
+
+    if (bestPar) {
+      bestPar._lines.push(ln);
+      const right = Math.max(bestPar.x + bestPar.w, ln.x + ln.w);
+      const bottom = Math.max(bestPar.y + bestPar.h, ln.y + ln.h);
+      bestPar.x = Math.min(bestPar.x, ln.x);
+      bestPar.y = Math.min(bestPar.y, ln.y);
+      bestPar.w = Number((right - bestPar.x).toFixed(5));
+      bestPar.h = Number((bottom - bestPar.y).toFixed(5));
+      bestPar._baseX = Math.min(bestPar._baseX, ln.x);
+      bestPar._allCentered = bestPar._allCentered && lnCentered;
+    } else {
+      paragraphs.push({
+        x: ln.x,
+        y: ln.y,
+        w: ln.w,
+        h: ln.h,
+        fontH: ln.fontH,
+        conf: ln.conf,
+        _baseX: ln.x,
+        _isShortMarker: isShortMarker,
+        _allCentered: lnCentered,
+        _lines: [ln],
+      });
+    }
+  }
+
+  const blocks = paragraphs.map((p) => {
+    const lineCount = p._lines.length;
+    const sortedFontH = p._lines.map((l) => l.fontH).sort((a, b) => a - b);
+    const medFontH = sortedFontH[Math.floor(sortedFontH.length / 2)] || p.fontH;
+
+    // Measure average vertical line-to-line step so edited paragraphs preserve exact original line spacing!
+    let lineStepRatio = null;
+    if (lineCount >= 2) {
+      let stepSum = 0;
+      for (let i = 1; i < lineCount; i += 1) {
+        stepSum += Math.max(medFontH * 1.05, p._lines[i].y - p._lines[i - 1].y);
+      }
+      lineStepRatio = Number((stepSum / (lineCount - 1)).toFixed(5));
+    }
+
+    // Check if paragraph lines share a flush right margin (justified paragraph)
+    let align = 'left';
+    if (p._allCentered) {
+      align = 'center';
+    } else if (lineCount >= 2) {
+      const nonLastRights = p._lines.slice(0, -1).map((l) => l.x + l.w);
+      const maxR = Math.max(...nonLastRights);
+      const minR = Math.min(...nonLastRights);
+      if (p.w >= 0.32 && maxR - minR <= 0.025) {
+        align = 'justify';
+      }
+    }
+
+    // Join paragraph lines with space for seamless word-wrap reflow (keep \n for centered multi-line titles)
+    const joiner = p._allCentered ? '\n' : ' ';
+    const text = p._lines
+      .map((l) => l.text)
+      .join(joiner)
+      .replace(/-\s+/g, '-')
+      .trim();
+
+    return {
+      text,
+      x: p.x,
+      y: p.y,
+      w: p.w,
+      h: p.h,
+      fontH: medFontH,
+      lineCount,
+      lineStepRatio,
+      align,
+      firstLineH: p._lines[0].h,
+      firstLineText: p._lines[0].text,
+      conf: Math.round(p._lines.reduce((s, l) => s + l.conf, 0) / lineCount),
+    };
+  });
+
   const fullText = blocks.map((b) => b.text).join('\n');
 
   // Top crisp alphabetic words for client-side visual template font auto-detection
@@ -1440,14 +1584,44 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         6,
         Math.min(96, Number(ann.fontSizeRatio ? ann.fontSizeRatio * dispH : ann.fontSize || 14))
       );
-      const lineHeight = fontSize * 1.15;
-      const lines = cleanText.split('\n');
+      const customLineHeight = Number(ann.lineHeightRatio) > 0 ? Number(ann.lineHeightRatio) * dispH : 0;
+      const isMultiLineBox = Boolean(ann.isParagraph || (ann.bgH && ann.bgH * dispH > fontSize * 1.8));
+      const lineHeight = customLineHeight > fontSize * 0.9
+        ? customLineHeight
+        : fontSize * (isMultiLineBox ? 1.38 : 1.15);
       const textColor = parseHexColorRgb(ann.color || '#0f172a', [0.06, 0.09, 0.16]);
-      const align = ann.align === 'center' || ann.align === 'right' ? ann.align : 'left';
-      const lineWidths = lines.map((ln) => font.widthOfTextAtSize(ln || ' ', fontSize));
+      const align = ['center', 'right', 'justify'].includes(ann.align) ? ann.align : 'left';
+
+      // Auto word-wrap paragraphs inside ann.bgW so paragraph edits reflow seamlessly in saved PDF!
+      const wrapMaxW = Number(ann.bgW || 0) > 0.08 && isMultiLineBox
+        ? Number(ann.bgW) * dispW
+        : 0;
+      const wrappedEntries = []; // [{ text, isHardBreak }]
+      const hardLines = cleanText.split('\n');
+      for (let hi = 0; hi < hardLines.length; hi += 1) {
+        const rawLn = hardLines[hi];
+        if (!wrapMaxW || font.widthOfTextAtSize(rawLn || ' ', fontSize) <= wrapMaxW + 2) {
+          wrappedEntries.push({ text: rawLn, isHardBreak: true });
+          continue;
+        }
+        const words = rawLn.split(/\s+/).filter(Boolean);
+        let cur = '';
+        for (const w of words) {
+          const cand = cur ? `${cur} ${w}` : w;
+          if (cur && font.widthOfTextAtSize(cand, fontSize) > wrapMaxW + 1) {
+            wrappedEntries.push({ text: cur, isHardBreak: false });
+            cur = w;
+          } else {
+            cur = cand;
+          }
+        }
+        wrappedEntries.push({ text: cur, isHardBreak: true });
+      }
+
+      const lineWidths = wrappedEntries.map((e) => font.widthOfTextAtSize(e.text || ' ', fontSize));
       const maxLineW = Math.max(...lineWidths, 1);
       const textBoxW = (maxLineW + 6) / Math.max(1, dispW);
-      const textBoxH = (lines.length * lineHeight + 4) / Math.max(1, dispH);
+      const textBoxH = (wrappedEntries.length * lineHeight + 4) / Math.max(1, dispH);
       const boxW = Math.max(textBoxW, Number(ann.bgW || 0));
       const boxH = Math.max(textBoxH, Number(ann.bgH || 0));
 
@@ -1468,7 +1642,35 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         });
       }
 
-      for (let li = 0; li < lines.length; li += 1) {
+      for (let li = 0; li < wrappedEntries.length; li += 1) {
+        const entry = wrappedEntries[li];
+        const lineYRatio = clamp01(ann.y) + ((li + 0.82) * lineHeight) / Math.max(1, dispH);
+
+        // True justified rendering on non-final wrapped paragraph lines
+        if (align === 'justify' && !entry.isHardBreak && boxW > 0.1) {
+          const words = entry.text.split(/\s+/).filter(Boolean);
+          if (words.length >= 2) {
+            const wordWidths = words.map((w) => font.widthOfTextAtSize(w, fontSize));
+            const wordsTotal = wordWidths.reduce((s, v) => s + v, 0);
+            const targetW = boxW * dispW;
+            const gapPt = Math.max(2, (targetW - wordsTotal) / (words.length - 1));
+            let cursorX = clamp01(ann.x) * dispW;
+            for (let wi = 0; wi < words.length; wi += 1) {
+              const pt = mapPt(cursorX / Math.max(1, dispW), lineYRatio);
+              page.drawText(words[wi], {
+                x: pt.x,
+                y: pt.y,
+                size: fontSize,
+                font,
+                color: textColor,
+                ...(rot !== 0 ? { rotate: degrees(rot) } : {}),
+              });
+              cursorX += wordWidths[wi] + gapPt;
+            }
+            continue;
+          }
+        }
+
         const lineWRatio = lineWidths[li] / Math.max(1, dispW);
         let lineXRatio = clamp01(ann.x);
         if (align === 'center' && boxW > lineWRatio) {
@@ -1476,9 +1678,8 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         } else if (align === 'right' && boxW > lineWRatio) {
           lineXRatio = clamp01(ann.x + (boxW - lineWRatio));
         }
-        const lineYRatio = clamp01(ann.y) + ((li + 0.85) * lineHeight) / Math.max(1, dispH);
         const pt = mapPt(lineXRatio, lineYRatio);
-        page.drawText(lines[li], {
+        page.drawText(entry.text, {
           x: pt.x,
           y: pt.y,
           size: fontSize,

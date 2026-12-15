@@ -3,6 +3,7 @@ const fsp = require('fs').promises;
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const CACHE_DIR = path.join(os.tmpdir(), 'kompress-gfonts');
 const memoryCache = new Map(); // cacheKey -> Buffer | null
@@ -41,16 +42,49 @@ function isBookmanFamily(name) {
   return lower === 'bookman old style' || lower === 'bookman' || lower === 'urw bookman';
 }
 
+const bookmanPathCache = new Map();
+
 function findLocalBookmanFontPath({ bold = false, italic = false } = {}) {
   const variant = bold && italic ? 'boldItalic' : bold ? 'bold' : italic ? 'italic' : 'regular';
+  if (bookmanPathCache.has(variant)) return bookmanPathCache.get(variant);
+
   const candidates = [...(BOOKMAN_PATHS[variant] || []), ...BOOKMAN_PATHS.regular];
   for (const p of candidates) {
     try {
-      if (fs.existsSync(p)) return p;
+      if (fs.existsSync(p)) {
+        bookmanPathCache.set(variant, p);
+        return p;
+      }
     } catch {
       // Ignore permission/fs errors
     }
   }
+
+  // Fallback on Linux/Docker: query fontconfig (fc-match) so URW Bookman is always found regardless of distro path
+  if (process.platform !== 'win32') {
+    const styleQuery =
+      bold && italic
+        ? 'URW Bookman:style=Demi Italic'
+        : bold
+        ? 'URW Bookman:style=Demi'
+        : italic
+        ? 'URW Bookman:style=Light Italic'
+        : 'URW Bookman';
+    try {
+      const matched = execFileSync('fc-match', ['-f', '%{file}', styleQuery], {
+        encoding: 'utf8',
+        timeout: 2000,
+      }).trim();
+      if (matched && /bookman|c059|b018/i.test(path.basename(matched)) && fs.existsSync(matched)) {
+        bookmanPathCache.set(variant, matched);
+        return matched;
+      }
+    } catch {
+      // fc-match unavailable
+    }
+  }
+
+  bookmanPathCache.set(variant, null);
   return null;
 }
 

@@ -113,12 +113,65 @@ async function promptCustomGoogleFont() {
 
 function detectPdfFontFamily(fontStyleName = '') {
   const s = String(fontStyleName || '').toLowerCase();
-  if (s.includes('bookman') || s.includes('bookos')) return 'Bookman Old Style';
+  if (s.includes('bookman') || s.includes('bookos') || s.includes('urwbookman')) return 'Bookman Old Style';
   if (s.includes('baskerville')) return 'Libre Baskerville';
   if (s.includes('garamond')) return 'EB Garamond';
+  if (s.includes('merriweather')) return 'Merriweather';
+  if (s.includes('lora')) return 'Lora';
+  if (s.includes('playfair')) return 'Playfair Display';
+  if (s.includes('noto serif')) return 'Noto Serif';
+  if (s.includes('roboto mono')) return 'Roboto Mono';
+  if (s.includes('roboto')) return 'Roboto';
+  if (s.includes('poppins')) return 'Poppins';
+  if (s.includes('inter')) return 'Inter';
+  if (s.includes('montserrat')) return 'Montserrat';
+  if (s.includes('open sans') || s.includes('opensans')) return 'Open Sans';
+  if (s.includes('lato')) return 'Lato';
   if (s.includes('courier') || s.includes('mono') || s.includes('consolas')) return 'courier';
-  if (s.includes('times') || s.includes('serif') || s.includes('georgia') || s.includes('cambria') || s.includes('caladea')) return 'times';
+  if (
+    s.includes('times') ||
+    s.includes('serif') ||
+    s.includes('georgia') ||
+    s.includes('cambria') ||
+    s.includes('caladea') ||
+    s.includes('nimbusrom')
+  ) {
+    return 'times';
+  }
   return 'helvetica';
+}
+
+/**
+ * Inspect the real embedded PDF font object inside PDF.js (e.g. "ABCDEE+BookmanOldStyle-Bold")
+ * instead of only generic CSS fallback names ("sans-serif"). Also flags invisible Tesseract/OCR fonts.
+ */
+function resolveRealPdfFontMeta(pdfPage, fontName, styleInfo) {
+  let realName = '';
+  try {
+    if (pdfPage && pdfPage.commonObjs && fontName && pdfPage.commonObjs.has(fontName)) {
+      const fObj = pdfPage.commonObjs.get(fontName);
+      if (fObj && fObj.name) realName = String(fObj.name);
+    }
+  } catch {
+    // Ignore if font object is not loaded in commonObjs
+  }
+
+  // Strip 6-letter PDF subset prefix like "BCDEEE+"
+  const cleanName = realName.replace(/^[A-Z]{6}\+/, '');
+  const lower = cleanName.toLowerCase();
+  const isOcrFont =
+    !cleanName ||
+    lower.includes('glyphless') ||
+    lower.includes('tesseract') ||
+    lower.includes('invisible') ||
+    /^g_d\d+_f\d+$/i.test(cleanName);
+
+  const combined = `${cleanName} ${styleInfo?.fontFamily || ''}`;
+  const family = detectPdfFontFamily(combined);
+  const bold = /bold|demi|black|heavy|semibold|medi/i.test(cleanName);
+  const italic = /italic|oblique|slant/i.test(cleanName);
+
+  return { family, bold, italic, isOcrFont, rawName: cleanName };
 }
 
 function rgbToHex(r, g, b) {
@@ -360,15 +413,21 @@ function buildNormalizedInkMaskFromRgba(data, w, h, gridW = 48, gridH = 20) {
 
   const vec = new Float32Array(gridW * gridH);
   let normSq = 0;
+  let midInk = 0; let midCells = 0;
+  let footInk = 0; let footCells = 0;
   for (let gy = 0; gy < gridH; gy += 1) {
     const sy = tTop + ((gy + 0.5) / gridH) * tightH;
     const sy0 = Math.min(h - 1, Math.max(0, Math.floor(sy)));
+    const inMid = gy >= Math.floor(gridH * 0.36) && gy <= Math.ceil(gridH * 0.62);
+    const inFoot = gy >= Math.floor(gridH * 0.82);
     for (let gx = 0; gx < gridW; gx += 1) {
       const sx = tLeft + ((gx + 0.5) / gridW) * tightW;
       const sx0 = Math.min(w - 1, Math.max(0, Math.floor(sx)));
       const val = inkMap[sy0 * w + sx0];
       vec[gy * gridW + gx] = val;
       normSq += val * val;
+      if (inMid) { midInk += val; midCells += 1; }
+      if (inFoot) { footInk += val; footCells += 1; }
     }
   }
 
@@ -376,7 +435,11 @@ function buildNormalizedInkMaskFromRgba(data, w, h, gridW = 48, gridH = 20) {
   if (norm < 1e-4) return null;
   for (let i = 0; i < vec.length; i += 1) vec[i] /= norm;
 
-  return { vec, aspect: tightW / tightH };
+  const midDensity = midCells > 0 ? midInk / midCells : 0.1;
+  const footDensity = footCells > 0 ? footInk / footCells : midDensity;
+  const footMidRatio = footDensity / Math.max(0.05, midDensity);
+
+  return { vec, aspect: tightW / tightH, footMidRatio };
 }
 
 function extractScanWordMask(word) {
@@ -418,7 +481,7 @@ function renderCandidateWordMask(wordText, fontCss, bold = false) {
   return buildNormalizedInkMaskFromRgba(img.data, Math.max(24, measuredW), c.height);
 }
 
-function compareInkMasks(scanMask, candMask) {
+function compareInkMasks(scanMask, candMask, wordText = '') {
   if (!scanMask || !candMask) return 0;
   let dot = 0;
   for (let i = 0; i < scanMask.vec.length; i += 1) {
@@ -426,7 +489,18 @@ function compareInkMasks(scanMask, candMask) {
   }
   const aspectDiff = Math.abs(scanMask.aspect - candMask.aspect) / Math.max(scanMask.aspect, candMask.aspect, 0.1);
   const aspectSim = Math.max(0, 1 - aspectDiff);
-  return dot * 0.72 + aspectSim * 0.28;
+
+  // On descender-free words (e.g. "Indonesia", "Tahun", "Nomor", "Tambahan", "Republik"),
+  // the bottom 18% of the tight mask is guaranteed to be the baseline where serif feet live!
+  const hasDescender = /[gjpqy,;()]/.test(String(wordText || ''));
+  if (!hasDescender && scanMask.footMidRatio && candMask.footMidRatio) {
+    const fmDiff =
+      Math.abs(scanMask.footMidRatio - candMask.footMidRatio) /
+      Math.max(scanMask.footMidRatio, candMask.footMidRatio, 0.25);
+    const serifSim = Math.max(0, 1 - fmDiff);
+    return dot * 0.45 + aspectSim * 0.35 + serifSim * 0.20;
+  }
+  return dot * 0.58 + aspectSim * 0.42;
 }
 
 /**
@@ -472,8 +546,8 @@ async function detectPageDominantFont(blocks, sampleWords = []) {
       for (const item of scanMasks) {
         const regMask = renderCandidateWordMask(item.text, cand.css, false);
         const boldMask = renderCandidateWordMask(item.text, cand.css, true);
-        const sReg = compareInkMasks(item.mask, regMask);
-        const sBold = compareInkMasks(item.mask, boldMask);
+        const sReg = compareInkMasks(item.mask, regMask, item.text);
+        const sBold = compareInkMasks(item.mask, boldMask, item.text);
         totalScore += Math.max(sReg, sBold);
       }
       scores.set(cand.family, totalScore / scanMasks.length);
@@ -525,25 +599,179 @@ function measureTextWidthPx(text, fontFamily, fontSizePx, bold = false, italic =
 }
 
 /**
- * Compute typography that seamlessly matches the original scanned/PDF text block:
- * - True em-size from tight cap/descender ink height + horizontal width fit
- * - Exact original paper background & ink color
- * - Auto-detected font family & bold weight
+ * Group native/searchable PDF lines into unified paragraph blocks (matching Nitro PDF / Acrobat)
+ * so editing a multi-line paragraph reflows naturally instead of forcing line-by-line edits.
+ */
+function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
+  const newPointPattern = /^(\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)]|[•\-–—:]|Pasal\s|BAB\s|Menimbang|Mengingat|MEMUTUSKAN|MENETAPKAN|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH)/i;
+  const paragraphs = [];
+
+  for (const ln of mergedLines) {
+    const nx = clamp01(ln.x / pageW);
+    const ny = clamp01(ln.y / pageH);
+    const nw = Math.min(1 - nx, Math.max(0.02, ln.w / pageW));
+    const nh = Math.min(1 - ny, Math.max(0.014, ln.h / pageH));
+    const text = ln.text.trim();
+    if (!text) continue;
+
+    const item = {
+      text,
+      nx,
+      ny,
+      nw,
+      nh,
+      fontH: ln.fontH,
+      fontFamily: ln.fontFamily,
+      bold: Boolean(ln.bold),
+      italic: Boolean(ln.italic),
+      isOcrFont: Boolean(ln.isOcrFont),
+      yPx: ln.y,
+      bottomPx: ln.y + ln.h,
+    };
+
+    const isShortMarker = nw < 0.1 && text.length <= 6;
+    const isNewPointStart = newPointPattern.test(text);
+    const center = nx + nw / 2;
+    const isCentered = Math.abs(center - 0.5) <= 0.045 && nx >= 0.11 && nx + nw <= 0.89;
+
+    let bestPar = null;
+    if (!isShortMarker && !isNewPointStart) {
+      for (let pi = paragraphs.length - 1; pi >= 0; pi -= 1) {
+        const cand = paragraphs[pi];
+        if (cand._isShortMarker) continue;
+        const lastLn = cand._lines[cand._lines.length - 1];
+        const gapY = item.yPx - lastLn.bottomPx;
+        const refH = Math.max(lastLn.fontH, item.fontH, 10);
+        if (gapY > refH * 2.2 || gapY < -refH * 0.35) continue;
+
+        const hRatio = Math.min(lastLn.fontH, item.fontH) / Math.max(lastLn.fontH, item.fontH, 1);
+        if (hRatio < 0.76) continue;
+
+        if (cand._allCentered && isCentered && gapY <= refH * 1.15) {
+          bestPar = cand;
+          break;
+        }
+
+        const leftDiff = Math.abs(nx - cand._baseX);
+        const firstLineIndent = cand._lines.length === 1 && cand.nx - nx > 0 && cand.nx - nx <= 0.055;
+        const overlapX = Math.min(cand.nx + cand.nw, nx + nw) - Math.max(cand.nx, nx);
+        const minW = Math.min(cand.nw, nw);
+        const prevEndsShort =
+          cand._lines.length >= 2 && lastLn.nw < cand.nw * 0.68 && /[.;:!?]$/.test(lastLn.text);
+
+        if (
+          !cand._allCentered &&
+          !prevEndsShort &&
+          (leftDiff <= 0.028 || firstLineIndent) &&
+          overlapX >= minW * 0.45 &&
+          gapY <= refH * 1.55
+        ) {
+          bestPar = cand;
+          break;
+        }
+      }
+    }
+
+    if (bestPar) {
+      bestPar._lines.push(item);
+      const right = Math.max(bestPar.nx + bestPar.nw, nx + nw);
+      const bottom = Math.max(bestPar.ny + bestPar.nh, ny + nh);
+      bestPar.nx = Math.min(bestPar.nx, nx);
+      bestPar.ny = Math.min(bestPar.ny, ny);
+      bestPar.nw = Math.min(1 - bestPar.nx, right - bestPar.nx);
+      bestPar.nh = Math.min(1 - bestPar.ny, bottom - bestPar.ny);
+      bestPar._baseX = Math.min(bestPar._baseX, nx);
+      bestPar._allCentered = bestPar._allCentered && isCentered;
+    } else {
+      paragraphs.push({
+        nx,
+        ny,
+        nw,
+        nh,
+        _baseX: nx,
+        _isShortMarker: isShortMarker,
+        _allCentered: isCentered,
+        _lines: [item],
+      });
+    }
+  }
+
+  return paragraphs.map((p) => {
+    const lineCount = p._lines.length;
+    const sortedH = p._lines.map((l) => l.fontH).sort((a, b) => a - b);
+    const medFontH = sortedH[Math.floor(sortedH.length / 2)] || 12;
+
+    let lineStepRatio = null;
+    if (lineCount >= 2) {
+      let stepSum = 0;
+      for (let i = 1; i < lineCount; i += 1) {
+        stepSum += Math.max(medFontH * 1.05 / pageH, p._lines[i].ny - p._lines[i - 1].ny);
+      }
+      lineStepRatio = stepSum / (lineCount - 1);
+    }
+
+    let align = 'left';
+    if (p._allCentered) {
+      align = 'center';
+    } else if (lineCount >= 2) {
+      const nonLastRights = p._lines.slice(0, -1).map((l) => l.nx + l.nw);
+      if (p.nw >= 0.32 && Math.max(...nonLastRights) - Math.min(...nonLastRights) <= 0.025) {
+        align = 'justify';
+      }
+    }
+
+    const joiner = p._allCentered ? '\n' : ' ';
+    const text = p._lines.map((l) => l.text).join(joiner).replace(/-\s+/g, '-').trim();
+    const first = p._lines[0];
+
+    return {
+      text,
+      nx: p.nx,
+      ny: p.ny,
+      nw: p.nw,
+      nh: p.nh,
+      fontRatio: Math.max(0.0085, Math.min(0.08, (medFontH * 0.96) / pageH)),
+      fontFamily: first.fontFamily,
+      bold: first.bold,
+      italic: first.italic,
+      isOcrFont: first.isOcrFont,
+      lineCount,
+      lineStepRatio,
+      align,
+      firstLineH: first.nh,
+      firstLineText: first.text,
+      isOcr: false,
+    };
+  });
+}
+
+/**
+ * Compute typography that seamlessly matches the original scanned/PDF text block (single line OR paragraph):
+ * - For multi-line paragraphs, samples tight ink height from LINE 1 ONLY so font size never inflates!
+ * - Preserves true embedded PDF font OR visually matched scan font, original line spacing, alignment, ink & paper color.
  */
 function computeMatchedTypography(blk, pageDominantFont) {
-  const sample = analyzeCanvasBoxStyle(blk.nx, blk.ny, blk.nw, blk.nh, blk.text);
-  const chosenFamily = blk.isOcr
+  const isParagraph = (blk.lineCount || 1) >= 2;
+  // For multi-line paragraphs, sample ONLY the first line box so ink height = 1 line, not 5 lines!
+  const sampleH = isParagraph
+    ? Math.min(blk.nh, Math.max(0.012, blk.firstLineH || blk.fontRatio * 1.45))
+    : blk.nh;
+  const sampleText = isParagraph
+    ? String(blk.firstLineText || blk.text.split('\n')[0] || blk.text).trim()
+    : String(blk.text || '').trim();
+
+  const sample = analyzeCanvasBoxStyle(blk.nx, blk.ny, blk.nw, sampleH, sampleText);
+  const useDominant = blk.isOcr || blk.isOcrFont;
+  const chosenFamily = useDominant
     ? (pageDominantFont || 'Bookman Old Style')
     : (blk.fontFamily || pageDominantFont || state.fontFamily || 'helvetica');
 
-  const pageW = Math.max(1, state.pageWidthPx);
   const pageH = Math.max(1, state.pageHeightPx);
-  const textStr = String(blk.text || '').trim();
 
-  // Determine exact em-size from tight ink height (cap-height vs ascender+descender!)
-  const hasUpperOrTall = /[A-Z0-9bdfhklt()[\]\/]/.test(textStr);
-  const hasDescender = /[gjpqy,;]/.test(textStr);
-  const isAllCapsLine = textStr.length >= 3 && !/[a-z]/.test(textStr) && /[A-Z]/.test(textStr);
+  // Determine exact em-size from tight ink height of the sampled line
+  const hasUpperOrTall = /[A-Z0-9bdfhklt()[\]\/]/.test(sampleText);
+  const hasDescender = /[gjpqy,;]/.test(sampleText);
+  const isAllCapsLine = sampleText.length >= 3 && !/[a-z]/.test(sampleText) && /[A-Z]/.test(sampleText);
   const heightCoverage = isAllCapsLine
     ? 0.675
     : hasUpperOrTall && hasDescender
@@ -562,9 +790,9 @@ function computeMatchedTypography(blk, pageDominantFont) {
     // Anchor firmly to ink-derived em-size so height matches neighboring lines!
     fontPx = Math.max(9, Math.min(pageH * 0.09, fromInkH));
 
-    // Gentle horizontal calibration without shrinking height noticeably below neighboring lines
-    if (textStr.length >= 5 && tightW > 24) {
-      const renderedW = measureTextWidthPx(textStr, chosenFamily, fontPx, sample.isBold, false);
+    // Gentle horizontal calibration for single lines (skip for justified paragraphs whose spaces are stretched)
+    if (!isParagraph && sampleText.length >= 5 && tightW > 24) {
+      const renderedW = measureTextWidthPx(sampleText, chosenFamily, fontPx, sample.isBold, false);
       if (renderedW > 12) {
         const ratio = tightW / renderedW;
         if (ratio >= 0.96 && ratio <= 1.12) {
@@ -582,21 +810,31 @@ function computeMatchedTypography(blk, pageDominantFont) {
     adjY = clamp01((sample.tightTopPx - topPad) / pageH);
   }
 
-  // Auto-detect centered headings/titles (e.g., "TENTANG", "MENTERI PENDAYAGUNAAN...")
-  const boxCenter = blk.nx + blk.nw / 2;
-  const isCenteredBlock =
-    Math.abs(boxCenter - 0.5) <= 0.042 && blk.nx >= 0.115 && blk.nx + blk.nw <= 0.885;
-  const align = isCenteredBlock ? 'center' : 'left';
+  let align = blk.align || 'left';
+  if (!blk.align) {
+    const boxCenter = blk.nx + blk.nw / 2;
+    const isCenteredBlock =
+      Math.abs(boxCenter - 0.5) <= 0.042 && blk.nx >= 0.115 && blk.nx + blk.nw <= 0.885;
+    align = isCenteredBlock ? 'center' : 'left';
+  }
+
+  const lineHeightRatio =
+    isParagraph && Number(blk.lineStepRatio) > 0
+      ? Math.max((fontPx * 1.1) / pageH, Math.min((fontPx * 2.1) / pageH, Number(blk.lineStepRatio)))
+      : null;
 
   return {
     fontFamily: chosenFamily,
     fontSizeRatio: Math.max(0.009, Math.min(0.085, fontPx / pageH)),
-    bold: blk.isOcr ? sample.isBold : false,
-    color: sample.valid ? sample.inkColor : '#111111',
+    bold: useDominant ? sample.isBold : Boolean(blk.bold),
+    italic: useDominant ? false : Boolean(blk.italic),
+    color: sample.valid ? sample.inkColor : '#141414',
     bgColor: sample.valid ? sample.bgColor : '#ffffff',
     y: adjY,
     bgH: Math.max(blk.nh, (fontPx * 1.18) / pageH),
     align,
+    isParagraph,
+    lineHeightRatio,
   };
 }
 
@@ -1037,12 +1275,18 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         nh: Math.min(1 - clamp01(b.y), Math.max(0.012, Number(b.h) || 0.018)),
         fontRatio: Math.max(0.009, Math.min(0.08, (Number(b.fontH) || Number(b.h) || 0.016) * 1.12)),
         fontFamily: pageDomFont,
+        lineCount: Number(b.lineCount) || 1,
+        lineStepRatio: b.lineStepRatio || null,
+        align: b.align || null,
+        firstLineH: b.firstLineH || null,
+        firstLineText: b.firstLineText || null,
         isOcr: true,
       }));
       if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
     } else {
       const tc = await pdfPage.getTextContent();
       const rawItems = [];
+      const nativeSampleWords = [];
       for (const item of tc.items || []) {
         const str = String(item.str || '');
         if (!str.trim()) continue;
@@ -1062,9 +1306,19 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         const xPx = tx[4];
         const yPx = tx[5] - fontH * 0.88;
         const styleInfo = tc.styles && item.fontName ? tc.styles[item.fontName] : null;
-        const detectedFamily = detectPdfFontFamily(
-          `${item.fontName || ''} ${styleInfo?.fontFamily || ''}`
-        );
+        const fontMeta = resolveRealPdfFontMeta(pdfPage, item.fontName, styleInfo);
+
+        const trimmedWord = str.trim();
+        if (/^[A-Za-z]{4,24}$/.test(trimmedWord) && wPx >= 16 && nativeSampleWords.length < 12) {
+          nativeSampleWords.push({
+            text: trimmedWord,
+            x: clamp01(xPx / pageW),
+            y: clamp01(yPx / pageH),
+            w: Math.min(1, wPx / pageW),
+            h: Math.min(1, (fontH * 1.24) / pageH),
+          });
+        }
+
         rawItems.push({
           text: str,
           x: xPx,
@@ -1072,13 +1326,15 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           w: wPx,
           h: fontH * 1.24,
           fontH,
-          fontFamily: detectedFamily,
+          fontFamily: fontMeta.family,
+          bold: fontMeta.bold,
+          italic: fontMeta.italic,
+          isOcrFont: fontMeta.isOcrFont,
           baseline: tx[5],
         });
       }
 
-      // Group horizontal spans on the same baseline WITHOUT bleeding across table column gaps
-      // Tolerate small baseline jitter commonly found in Tesseract / CamScanner OCR PDFs
+      // Group horizontal spans on the same baseline (keep justified lines intact, split wide table gaps)
       rawItems.sort((a, b) => Math.round(a.baseline / 4) - Math.round(b.baseline / 4) || a.x - b.x);
       const merged = [];
       for (const it of rawItems) {
@@ -1088,7 +1344,7 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         if (
           sameLine &&
           gap >= -Math.max(4, prev.fontH * 0.3) &&
-          gap <= Math.max(10, prev.fontH * 0.85)
+          gap <= Math.max(18, prev.fontH * 2.4)
         ) {
           prev.text +=
             (gap > prev.fontH * 0.16 && !prev.text.endsWith(' ') && !it.text.startsWith(' ')
@@ -1105,22 +1361,22 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         }
       }
 
-      hitBlocks = merged.map((blk) => {
-        const nx = clamp01(blk.x / pageW);
-        const ny = clamp01(blk.y / pageH);
-        const nw = Math.min(1 - nx, Math.max(0.02, blk.w / pageW));
-        const nh = Math.min(1 - ny, Math.max(0.014, blk.h / pageH));
-        return {
-          text: blk.text.trim(),
-          nx,
-          ny,
-          nw,
-          nh,
-          fontRatio: Math.max(0.0085, Math.min(0.08, (blk.fontH * 0.92) / pageH)),
-          fontFamily: blk.fontFamily || state.fontFamily || 'helvetica',
-          isOcr: false,
-        };
-      });
+      // Group consecutive lines into unified PARAGRAPH blocks (so editing works per-paragraph, not per-line!)
+      hitBlocks = groupNativeLinesIntoParagraphs(merged, pageW, pageH);
+
+      // If this PDF is an OCR-searchable PDF (invisible Tesseract/GlyphLessFont), run Visual Pixel Font Matcher!
+      const ocrFontCount = hitBlocks.filter((b) => b.isOcrFont).length;
+      if (hitBlocks.length >= 3 && ocrFontCount / hitBlocks.length >= 0.5 && ocrKey) {
+        let domFont = state.pageFontCache.get(ocrKey);
+        if (!domFont) {
+          domFont = await detectPageDominantFont(hitBlocks, nativeSampleWords);
+          state.pageFontCache.set(ocrKey, domFont);
+          ensureGoogleFontLoaded(domFont).catch(() => {});
+        }
+        for (const hb of hitBlocks) {
+          if (hb.isOcrFont) hb.fontFamily = domFont;
+        }
+      }
 
       // Auto-detect scanned image page (no or almost no embedded PDF text)
       const isScannedPage = hitBlocks.length < 3;
@@ -1176,9 +1432,11 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           fontSizeRatio: matched.fontSizeRatio,
           color: matched.color,
           bold: matched.bold,
-          italic: false,
+          italic: matched.italic,
           bgColor: matched.bgColor,
           align: matched.align,
+          isParagraph: matched.isParagraph,
+          lineHeightRatio: matched.lineHeightRatio,
         };
         state.annotations.push(ann);
         state.selectedId = ann.id;
@@ -1500,17 +1758,30 @@ function renderAnnotations() {
         continue; // Rendered by the rock-solid floating textarea editor instead
       }
       el.classList.add('ed-ann-text');
+      if (ann.isParagraph) el.classList.add('is-paragraph');
       const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
       el.style.fontFamily = getFontCss(ann.fontFamily);
       el.style.fontSize = `${pxSize}px`;
-      el.style.color = ann.color || '#0f172a';
+      el.style.color = ann.color || '#141414';
       el.style.fontWeight = ann.bold ? '700' : '400';
       el.style.fontStyle = ann.italic ? 'italic' : 'normal';
       el.style.textAlign = ann.align || 'left';
+      if (ann.lineHeightRatio && ann.lineHeightRatio > 0) {
+        el.style.lineHeight = `${ann.lineHeightRatio * state.pageHeightPx}px`;
+      } else if (ann.isParagraph) {
+        el.style.lineHeight = '1.38';
+      }
       if (ann.bgColor && ann.bgColor !== 'transparent') {
         el.style.backgroundColor = ann.bgColor;
       }
-      if (ann.bgW) el.style.minWidth = `${ann.bgW * state.pageWidthPx}px`;
+      if (ann.bgW) {
+        if (ann.isParagraph) {
+          // Fixed column width enables real paragraph word-wrap & reflow like Nitro PDF!
+          el.style.width = `${ann.bgW * state.pageWidthPx}px`;
+        } else {
+          el.style.minWidth = `${ann.bgW * state.pageWidthPx}px`;
+        }
+      }
       if (ann.bgH) el.style.minHeight = `${ann.bgH * state.pageHeightPx}px`;
       el.textContent = ann.text || 'Teks baru';
       el.addEventListener('dblclick', (e) => {
@@ -1685,9 +1956,10 @@ function mountFloatingTextEditorDom(ann) {
 
   const alignBtn = document.createElement('button');
   alignBtn.type = 'button';
-  const alignLabel = (al) => (al === 'center' ? '⬌ Tengah' : al === 'right' ? '⇥ Kanan' : '⇤ Kiri');
+  const alignLabel = (al) =>
+    al === 'justify' ? '☰ Justify' : al === 'center' ? '⬌ Tengah' : al === 'right' ? '⇥ Kanan' : '⇤ Kiri';
   alignBtn.textContent = alignLabel(ann.align || 'left');
-  alignBtn.title = 'Ubah perataan teks (Kiri / Tengah / Kanan)';
+  alignBtn.title = 'Ubah perataan teks (Kiri / Justify / Tengah / Kanan)';
 
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
@@ -1704,14 +1976,26 @@ function mountFloatingTextEditorDom(ann) {
   const pxSize = Math.max(10, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
   ta.style.fontFamily = getFontCss(ann.fontFamily);
   ta.style.fontSize = `${pxSize}px`;
-  ta.style.color = ann.color || '#0f172a';
+  ta.style.color = ann.color || '#141414';
   ta.style.fontWeight = ann.bold ? '700' : '400';
   ta.style.fontStyle = ann.italic ? 'italic' : 'normal';
   ta.style.textAlign = ann.align || 'left';
+  if (ann.lineHeightRatio && ann.lineHeightRatio > 0) {
+    ta.style.lineHeight = `${ann.lineHeightRatio * state.pageHeightPx}px`;
+  } else if (ann.isParagraph) {
+    ta.style.lineHeight = '1.38';
+  }
   if (ann.bgColor && ann.bgColor !== 'transparent') {
     ta.style.backgroundColor = ann.bgColor;
   }
-  ta.rows = Math.max(1, (ann.text || '').split('\n').length);
+  const estWrapRows =
+    ann.isParagraph && ann.bgH
+      ? Math.max(2, Math.ceil((ann.bgH * state.pageHeightPx) / Math.max(14, pxSize * 1.32)))
+      : Math.max(1, (ann.text || '').split('\n').length);
+  ta.rows = Math.min(18, estWrapRows);
+  if (ann.isParagraph && ann.bgH) {
+    ta.style.minHeight = `${Math.max(44, ann.bgH * state.pageHeightPx + 10)}px`;
+  }
 
   const finalize = (saveChanges) => {
     activeFloatCleanup = null;
@@ -1774,7 +2058,7 @@ function mountFloatingTextEditorDom(ann) {
     ta.focus();
   });
   alignBtn.addEventListener('click', () => {
-    const order = ['left', 'center', 'right'];
+    const order = ['left', 'justify', 'center', 'right'];
     const next = order[(order.indexOf(ann.align || 'left') + 1) % order.length];
     ann.align = next;
     ta.style.textAlign = next;
