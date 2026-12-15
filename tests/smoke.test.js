@@ -971,42 +971,46 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     const googleFontsSvc = require('../src/services/googleFonts');
     assert.strictEqual(googleFontsSvc.isBookmanFamily('Bookman Old Style'), true);
 
-    // Build a real synthetic table PNG (3 columns x 2 rows) and verify pixel-exact border detection!
+    // Build a real SKEWED (~1.1 deg) table PNG with a light-gray watermark (just like scanned SK lampiran!)
     const tableSvg = `<svg width="1000" height="800" xmlns="http://www.w3.org/2000/svg">
       <rect width="1000" height="800" fill="#ffffff"/>
-      <rect x="100" y="100" width="800" height="400" fill="none" stroke="#111111" stroke-width="2"/>
-      <line x1="300" y1="100" x2="300" y2="500" stroke="#111111" stroke-width="2"/>
-      <line x1="650" y1="100" x2="650" y2="500" stroke="#111111" stroke-width="2"/>
-      <line x1="100" y1="300" x2="900" y2="300" stroke="#111111" stroke-width="2"/>
+      <text x="260" y="380" font-size="140" font-weight="bold" fill="#d8d8d8">panrb</text>
+      <g transform="rotate(-1.0 500 300)">
+        <rect x="100" y="100" width="800" height="400" fill="none" stroke="#111111" stroke-width="2"/>
+        <line x1="300" y1="100" x2="300" y2="500" stroke="#111111" stroke-width="2"/>
+        <line x1="650" y1="100" x2="650" y2="500" stroke="#111111" stroke-width="2"/>
+        <line x1="100" y1="300" x2="900" y2="300" stroke="#111111" stroke-width="2"/>
+      </g>
     </svg>`;
     const tablePng = await sharp(Buffer.from(tableSvg)).png().toBuffer();
     const detectedGrid = await detectTableGridLines(tablePng);
-    assert.ok(detectedGrid.vLines.length >= 4, `Harus mendeteksi >=4 garis vertikal tabel (dapat ${detectedGrid.vLines.length})`);
-    assert.ok(detectedGrid.hLines.length >= 3, `Harus mendeteksi >=3 garis horizontal tabel (dapat ${detectedGrid.hLines.length})`);
+    assert.ok(detectedGrid.vLines.length >= 4, `Harus mendeteksi >=4 garis vertikal tabel miring (dapat ${detectedGrid.vLines.length})`);
+    assert.ok(detectedGrid.hLines.length >= 3, `Harus mendeteksi >=3 garis horizontal tabel miring (dapat ${detectedGrid.hLines.length})`);
 
-    // Test dense table TSV with tight 12px cross-border gaps + "|" border artifact + multi-line cell
+    // Test dense table TSV with tight cross-border gaps + "|" border artifact + legitimate "|" inside cell + multi-line cell
     const tableTsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
       '1\t1\t0\t0\t0\t0\t0\t0\t1000\t800\t-1\t',
       // Row 1 Col 1 (x=100..300): "1" very close to border x=300
-      '5\t1\t1\t1\t1\t1\t270\t150\t22\t20\t95\t1',
-      // Border artifact "|" sitting right on x=300 -> must be discarded!
-      '5\t1\t1\t1\t1\t2\t298\t150\t4\t24\t80\t|',
-      // Row 1 Col 2 (x=300..650): multi-line cell only 12px across border from Col 1 -> MUST NOT merge with Col 1, MUST merge its own 2 lines!
-      '5\t1\t1\t1\t1\t3\t308\t150\t120\t20\t95\tJAKSA',
-      '5\t1\t1\t1\t1\t4\t438\t150\t80\t20\t95\tAHLI',
-      '5\t1\t1\t1\t2\t1\t308\t180\t130\t20\t95\tPERTAMA',
-      // Row 2 Col 2 (y=300..500): separated by horizontal border y=300 -> MUST NOT merge with Row 1 Col 2!
-      '5\t1\t1\t1\t3\t1\t308\t320\t140\t20\t95\tANALIS',
+      '5\t1\t1\t1\t1\t1\t265\t155\t22\t20\t95\t1',
+      // Border artifact "|" sitting right on sloped x≈303 -> must be discarded!
+      '5\t1\t1\t1\t1\t2\t300\t155\t4\t24\t80\t|',
+      // Row 1 Col 2 (x=300..650): multi-line cell with legitimate "|" separator inside cell!
+      '5\t1\t1\t1\t1\t3\t316\t155\t90\t20\t95\tHUKUM',
+      '5\t1\t1\t1\t1\t4\t412\t155\t4\t20\t90\t|',
+      '5\t1\t1\t1\t1\t5\t422\t155\t80\t20\t95\tJAKSA',
+      '5\t1\t1\t1\t2\t1\t316\t185\t130\t20\t95\tPERTAMA',
+      // Row 2 Col 2 (y=300..500): separated by sloped horizontal border y≈300 -> MUST NOT merge with Row 1 Col 2!
+      '5\t1\t1\t1\t3\t1\t316\t330\t140\t20\t95\tANALIS',
     ].join('\n');
     const parsedTable = parseTesseractTsvToBlocks(tableTsv, 1000, 800, detectedGrid);
-    assert.strictEqual(parsedTable.tableDetected, true, 'Halaman tabel harus terdeteksi tableDetected=true');
-    assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel (Col1, Row1Col2 2-baris, Row2Col2) tanpa noise "|"');
+    assert.strictEqual(parsedTable.tableDetected, true, 'Halaman tabel miring harus terdeteksi tableDetected=true');
+    assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel tanpa noise "|" pada garis');
     assert.strictEqual(parsedTable.blocks[0].text, '1');
     assert.strictEqual(parsedTable.blocks[0].align, 'center', 'Angka pendek dalam sel tabel harus otomatis rata tengah');
-    assert.strictEqual(parsedTable.blocks[1].text, 'JAKSA AHLI PERTAMA');
+    assert.strictEqual(parsedTable.blocks[1].text, 'HUKUM | JAKSA PERTAMA', 'Pemisah "|" di dalam isi sel harus dipertahankan');
     assert.strictEqual(parsedTable.blocks[1].inTable, true);
-    assert.ok(parsedTable.blocks[1].cellX > 0.3 && parsedTable.blocks[1].cellX + parsedTable.blocks[1].cellW < 0.65, 'Kotak sel harus ter-clamp ketat di dalam garis vertikal x=300..650');
+    assert.ok(parsedTable.blocks[1].cellX > 0.295 && parsedTable.blocks[1].cellX + parsedTable.blocks[1].cellW < 0.66, 'Kotak sel harus ter-clamp ketat di dalam garis vertikal tabel');
     assert.strictEqual(parsedTable.blocks[2].text, 'ANALIS');
 
     // Also test non-table justified multi-line paragraph merging

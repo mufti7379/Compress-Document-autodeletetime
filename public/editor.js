@@ -263,11 +263,12 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
   const inkThreshold = bgLuma - Math.max(24, (bgLuma - minLuma) * 0.28);
   const coreInkThreshold = minLuma + (bgLuma - minLuma) * 0.14;
 
-  // 2. Find tight ink bounding box & sample true ink color
+  // 2. Find tight ink bounding box, sample true ink color & detect colored stamps/signatures!
   let tightTop = h; let tightBottom = -1;
   let tightLeft = w; let tightRight = -1;
   let inkR = 0; let inkG = 0; let inkB = 0; let inkColorCnt = 0;
   let totalInkPx = 0;
+  let coloredStampPx = 0;
 
   for (let py = 0; py < h; py += 1) {
     for (let px = 0; px < w; px += 1) {
@@ -276,6 +277,10 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
       const g = imgData[idx + 1];
       const b = imgData[idx + 2];
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (chroma > 44 && luma < 220) {
+        coloredStampPx += 1;
+      }
       if (luma < inkThreshold) {
         totalInkPx += 1;
         if (py < tightTop) tightTop = py;
@@ -288,6 +293,7 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
       }
     }
   }
+  const hasColoredStamp = coloredStampPx / Math.max(1, w * h) > 0.035;
 
   if (tightBottom <= tightTop || tightRight <= tightLeft) return fallback;
 
@@ -361,6 +367,7 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
     bgColor: finalBgColor,
     inkColor: finalInkColor,
     isBold,
+    hasColoredStamp,
     strokeRatio,
     inkDensity,
     serifRatio,
@@ -755,16 +762,41 @@ function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
   });
 }
 
+function estimateWrappedLinesPx(textStr, family, fontPx, bold, maxWpx) {
+  if (!maxWpx || maxWpx < 12) return 1;
+  const hardLines = String(textStr || '').split('\n');
+  let total = 0;
+  for (const hl of hardLines) {
+    const words = hl.split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      total += 1;
+      continue;
+    }
+    let cur = '';
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      if (cur && measureTextWidthPx(cand, family, fontPx, bold, false) > maxWpx) {
+        total += 1;
+        cur = w;
+      } else {
+        cur = cand;
+      }
+    }
+    total += 1;
+  }
+  return Math.max(1, total);
+}
+
 /**
- * Compute typography that seamlessly matches the original scanned/PDF text block (single line OR paragraph):
- * - For multi-line paragraphs, samples tight ink height from LINE 1 ONLY so font size never inflates!
- * - Preserves true embedded PDF font OR visually matched scan font, original line spacing, alignment, ink & paper color.
+ * Compute typography that seamlessly matches the original scanned/PDF text block (single line, paragraph, OR table cell):
+ * - Uses true word-height metrics & Row-Height Guard so edited paragraphs/table cells NEVER inflate or overflow!
+ * - Preserves true embedded PDF font OR per-page visually matched scan font, original line spacing, alignment, ink & paper color.
  */
-function computeMatchedTypography(blk, pageDominantFont) {
-  const isParagraph = (blk.lineCount || 1) >= 2;
-  // For multi-line paragraphs, sample ONLY the first line box so ink height = 1 line, not 5 lines!
+function computeMatchedTypography(blk, pageDominantFont, pageMeta = null) {
+  const inTable = Boolean(blk.inTable);
+  const isParagraph = inTable || (blk.lineCount || 1) >= 2;
   const sampleH = isParagraph
-    ? Math.min(blk.nh, Math.max(0.012, blk.firstLineH || blk.fontRatio * 1.45))
+    ? Math.min(blk.nh, Math.max(0.011, blk.firstLineH || blk.fontRatio * 1.4))
     : blk.nh;
   const sampleText = isParagraph
     ? String(blk.firstLineText || blk.text.split('\n')[0] || blk.text).trim()
@@ -776,48 +808,63 @@ function computeMatchedTypography(blk, pageDominantFont) {
     ? (pageDominantFont || 'Bookman Old Style')
     : (blk.fontFamily || pageDominantFont || state.fontFamily || 'helvetica');
 
+  const pageW = Math.max(1, state.pageWidthPx);
   const pageH = Math.max(1, state.pageHeightPx);
 
-  // Determine exact em-size from tight ink height of the sampled line
   const hasUpperOrTall = /[A-Z0-9bdfhklt()[\]\/]/.test(sampleText);
   const hasDescender = /[gjpqy,;]/.test(sampleText);
   const isAllCapsLine = sampleText.length >= 3 && !/[a-z]/.test(sampleText) && /[A-Z]/.test(sampleText);
-  const heightCoverage = isAllCapsLine
-    ? 0.675
-    : hasUpperOrTall && hasDescender
-    ? 0.855
-    : hasUpperOrTall
-    ? 0.69
-    : 0.50;
 
-  let fontPx = Math.max(9, blk.fontRatio * pageH);
-  let adjY = blk.ny;
-
-  if (sample.valid && sample.tightBottomPx > sample.tightTopPx) {
-    const tightH = sample.tightBottomPx - sample.tightTopPx;
-    const tightW = sample.tightRightPx - sample.tightLeftPx;
-    const fromInkH = tightH / heightCoverage;
-    // Anchor firmly to ink-derived em-size so height matches neighboring lines!
-    fontPx = Math.max(9, Math.min(pageH * 0.09, fromInkH));
-
-    // Gentle horizontal calibration for single lines (skip for justified paragraphs whose spaces are stretched)
-    if (!isParagraph && sampleText.length >= 5 && tightW > 24) {
-      const renderedW = measureTextWidthPx(sampleText, chosenFamily, fontPx, sample.isBold, false);
-      if (renderedW > 12) {
-        const ratio = tightW / renderedW;
-        if (ratio >= 0.96 && ratio <= 1.12) {
-          fontPx *= ratio;
-        } else if (ratio > 1.12 && ratio <= 1.35) {
-          fontPx *= 1.06;
-        } else if (ratio < 0.96 && ratio >= 0.72) {
-          fontPx *= Math.max(0.96, ratio);
-        }
+  // Accurate em-size conversion: Tesseract word heights already span ascenders+descenders (~0.86-0.88x em)
+  let fontPx;
+  if (blk.isOcr && pageMeta) {
+    const baseWordH = inTable
+      ? (pageMeta.pageTableFontH || pageMeta.pageBodyFontH || 0.01)
+      : (pageMeta.pageBodyFontH || 0.013);
+    const blkWordH = Number(blk.medianWordH || blk.fontH || baseWordH);
+    const rel = blkWordH / Math.max(0.004, baseWordH);
+    const div = inTable ? 0.80 : isAllCapsLine ? 0.72 : 0.88;
+    const targetWordH = rel >= 0.78 && rel <= 1.22 ? baseWordH : blkWordH;
+    fontPx = Math.max(7.5, Math.min(pageH * 0.06, (targetWordH / div) * pageH));
+  } else {
+    const heightCoverage = isAllCapsLine
+      ? 0.70
+      : hasUpperOrTall && hasDescender
+      ? 0.88
+      : hasUpperOrTall
+      ? 0.73
+      : 0.54;
+    fontPx = Math.max(8, blk.fontRatio * pageH);
+    if (sample.valid && sample.tightBottomPx > sample.tightTopPx) {
+      const tightH = sample.tightBottomPx - sample.tightTopPx;
+      // Guard against sampling bleeding into line 2!
+      if (tightH <= blk.fontRatio * pageH * 1.55) {
+        fontPx = Math.max(8, Math.min(pageH * 0.065, tightH / heightCoverage));
       }
     }
+  }
 
-    // Align top so rendered baseline sits squarely on the original baseline
-    const topPad = fontPx * (hasUpperOrTall ? 0.16 : 0.34);
-    adjY = clamp01((sample.tightTopPx - topPad) / pageH);
+  let adjY = blk.ny;
+  if (!inTable && sample.valid && sample.tightBottomPx > sample.tightTopPx) {
+    const topPad = fontPx * (hasUpperOrTall ? 0.14 : 0.30);
+    const candY = clamp01((sample.tightTopPx - topPad) / pageH);
+    if (Math.abs(candY - blk.ny) <= 0.012) adjY = candY;
+  }
+
+  // Row-Height Guard: ensure wrapped text NEVER overflows more lines than the original paragraph/table cell!
+  const isBold = useDominant ? sample.isBold : Boolean(blk.bold);
+  if (isParagraph && blk.nw > 0.04) {
+    const maxWpx = Math.max(18, blk.nw * pageW - (inTable ? 6 : 2));
+    const maxLinesAllowed = Math.max(1, Number(blk.lineCount) || 1);
+    const maxBoxHpx = Math.max(14, (inTable && blk.cellH ? blk.cellH : blk.nh) * pageH + 2);
+    const lhMult = inTable ? 1.16 : 1.30;
+    let guard = 0;
+    while (guard < 14 && fontPx > Math.max(6.5, pageH * 0.0068)) {
+      const estLines = estimateWrappedLinesPx(blk.text, chosenFamily, fontPx, isBold, maxWpx);
+      if (estLines <= maxLinesAllowed && estLines * fontPx * lhMult <= maxBoxHpx + 3) break;
+      fontPx *= 0.94;
+      guard += 1;
+    }
   }
 
   let align = blk.align || 'left';
@@ -829,20 +876,23 @@ function computeMatchedTypography(blk, pageDominantFont) {
   }
 
   const lineHeightRatio =
-    isParagraph && Number(blk.lineStepRatio) > 0
-      ? Math.max((fontPx * 1.1) / pageH, Math.min((fontPx * 2.1) / pageH, Number(blk.lineStepRatio)))
+    !inTable && isParagraph && Number(blk.lineStepRatio) > 0
+      ? Math.max((fontPx * 1.08) / pageH, Math.min((fontPx * 1.95) / pageH, Number(blk.lineStepRatio)))
+      : inTable
+      ? (fontPx * 1.16) / pageH
       : null;
 
   return {
     fontFamily: chosenFamily,
-    fontSizeRatio: Math.max(0.009, Math.min(0.085, fontPx / pageH)),
-    bold: useDominant ? sample.isBold : Boolean(blk.bold),
+    fontSizeRatio: Math.max(0.0068, Math.min(0.08, fontPx / pageH)),
+    bold: isBold,
     italic: useDominant ? false : Boolean(blk.italic),
     color: sample.valid ? sample.inkColor : '#141414',
     bgColor: sample.valid ? sample.bgColor : '#ffffff',
     y: adjY,
-    bgH: Math.max(blk.nh, (fontPx * 1.18) / pageH),
+    bgH: inTable ? Math.max(blk.nh, (fontPx * 1.16) / pageH) : Math.max(blk.nh, (fontPx * 1.18) / pageH),
     align,
+    inTable,
     isParagraph,
     lineHeightRatio,
   };
@@ -898,13 +948,14 @@ const state = {
   history: [],
   historyPos: -1,
 
-  // Find across pages & Full-Page Editable Text Conversion state
+  // Find across pages & Smart OCR / Editable Text state
   pageTextCache: new Map(),
   ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH, ... }]
+  ocrMetaCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> { pageBodyFontH, pageTableFontH, tableDetected }
   ocrSampleWordsCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h }]
   pageFontCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> detected dominant font family
-  documentFont: null, // Locked uniform font across all converted pages of this PDF
-  convertedPages: new Set(), // pageId set for pages fully converted to uniform editable vector text
+  documentFont: null,
+  convertedPages: new Set(), // pageId set for pages converted to full-page vector text
   ocrBusy: false,
   findMatches: [], // [{ pageIdx, count }]
   findCursor: 0,
@@ -1201,6 +1252,7 @@ async function openPdfFile(file) {
     state.dirty = false;
     state.pageTextCache.clear();
     state.ocrBoxesCache.clear();
+    state.ocrMetaCache.clear();
     state.ocrSampleWordsCache.clear();
     state.pageFontCache.clear();
     state.documentFont = null;
@@ -1313,13 +1365,20 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         text: b.text,
         nx: clamp01(b.x),
         ny: clamp01(b.y),
-        nw: Math.min(1 - clamp01(b.x), Math.max(0.018, Number(b.w) || 0.04)),
-        nh: Math.min(1 - clamp01(b.y), Math.max(0.012, Number(b.h) || 0.018)),
-        fontRatio: Math.max(0.009, Math.min(0.08, (Number(b.fontH) || Number(b.h) || 0.016) * 1.12)),
+        nw: Math.min(1 - clamp01(b.x), Math.max(0.014, Number(b.w) || 0.04)),
+        nh: Math.min(1 - clamp01(b.y), Math.max(0.011, Number(b.h) || 0.018)),
+        fontH: Number(b.fontH || b.h || 0.014),
+        medianWordH: Number(b.medianWordH || b.fontH || 0.013),
+        fontRatio: Math.max(0.0075, Math.min(0.07, Number(b.medianWordH || b.fontH || 0.013) / 0.85)),
         fontFamily: pageDomFont,
         lineCount: Number(b.lineCount) || 1,
         lineStepRatio: b.lineStepRatio || null,
         align: b.align || null,
+        inTable: Boolean(b.inTable),
+        cellX: b.cellX,
+        cellY: b.cellY,
+        cellW: b.cellW,
+        cellH: b.cellH,
         firstLineH: b.firstLineH || null,
         firstLineText: b.firstLineText || null,
         isOcr: true,
@@ -1458,7 +1517,8 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
 
         // Match original document font, em-size, boldness, ink color & paper background seamlessly!
         const pageDomFont = ocrKey ? state.pageFontCache.get(ocrKey) : null;
-        const matched = computeMatchedTypography(blk, pageDomFont);
+        const pageMeta = ocrKey ? state.ocrMetaCache.get(ocrKey) : null;
+        const matched = computeMatchedTypography(blk, pageDomFont, pageMeta);
         ensureGoogleFontLoaded(matched.fontFamily).catch(() => {});
 
         const ann = {
@@ -1469,6 +1529,15 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           y: matched.y,
           bgW: blk.nw,
           bgH: matched.bgH,
+          ...(matched.inTable
+            ? {
+                inTable: true,
+                cellX: blk.nx,
+                cellY: matched.y,
+                cellW: blk.nw,
+                cellH: matched.bgH,
+              }
+            : {}),
           text: blk.text,
           fontFamily: matched.fontFamily,
           fontSizeRatio: matched.fontSizeRatio,
@@ -1506,19 +1575,16 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
 }
 
 /**
- * Convert a single PDF page spec into a UNIFORM editable vector text layer:
- * - Renders page at crisp ~180–200 DPI offscreen
- * - Runs server Tesseract OCR (paragraphs + table-column-safe blocks + sampleWords)
- * - Visually identifies ONE consistent font family for the entire document (locked in state.documentFont)
- * - Normalizes body font sizes to ONE clean uniform size (prevents giant/mismatched paragraphs!)
- * - Replaces all scanned text blocks on the page with crisp uniform editable text annotations
- *   while leaving logos, seals, signatures, and table borders intact underneath!
+ * Run high-DPI (~250–260 DPI) OCR + skew-tolerant table grid detection + per-page visual font identification.
+ * Reusable by both "Scan OCR (Edit Langsung)" (preserves watermarks/stamps/tables untouched until clicked!)
+ * and "Convert Full Hal." (uniformly converts all non-stamped blocks on the page into editable vector text).
  */
-async function convertSinglePageSpecToEditable(pageSpec) {
+async function scanPageOcrData(pageSpec) {
   const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
   const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
   const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
-  const ocrScale = Math.min(2.4, Math.max(1.75, 1650 / Math.max(1, baseVp.width)));
+  // ~250–260 DPI for razor-sharp recognition of small 8pt table fonts!
+  const ocrScale = Math.min(3.2, Math.max(2.3, 2050 / Math.max(1, baseVp.width)));
   const ocrVp = pdfPage.getViewport({ scale: ocrScale, rotation: totalRot });
 
   const offCanvas = document.createElement('canvas');
@@ -1549,168 +1615,39 @@ async function convertSinglePageSpecToEditable(pageSpec) {
   const blocks = Array.isArray(data.blocks) ? data.blocks : [];
   const sampleWords = Array.isArray(data.sampleWords) ? data.sampleWords : [];
   const ocrKey = `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}`;
-  if (blocks.length === 0) {
-    return { count: 0, font: state.documentFont || 'Bookman Old Style' };
-  }
 
   state.ocrBoxesCache.set(ocrKey, blocks);
   state.ocrSampleWordsCache.set(ocrKey, sampleWords);
+  state.ocrMetaCache.set(ocrKey, {
+    pageBodyFontH: Number(data.pageBodyFontH) || 0.013,
+    pageTableFontH: Number(data.pageTableFontH) || null,
+    tableDetected: Boolean(data.tableDetected),
+  });
   if (data.fullText) {
     state.pageTextCache.set(pageSpec.id, data.fullText);
   }
 
-  // Lock ONE consistent font family across ALL converted pages of the document!
-  let docFont = state.documentFont;
-  if (!docFont) {
-    docFont = await detectPageDominantFont(blocks, sampleWords, offCanvas);
-    state.documentFont = docFont;
-  }
-  state.pageFontCache.set(ocrKey, docFont);
-  await ensureGoogleFontLoaded(docFont);
+  // Detect font PER PAGE so SK body pages (Bookman Old Style) and table appendices (Times New Roman) each match their true font!
+  const detectedFont = await detectPageDominantFont(blocks, sampleWords, offCanvas);
+  state.pageFontCache.set(ocrKey, detectedFont);
+  await ensureGoogleFontLoaded(detectedFont);
 
-  // Sync ribbon font selector to the locked document font
-  state.fontFamily = docFont;
+  state.fontFamily = detectedFont;
   if (els.fontFamilySelect) {
     const hasOpt = Array.from(els.fontFamilySelect.options).some(
-      (o) => o.value.toLowerCase() === String(docFont).toLowerCase()
+      (o) => o.value.toLowerCase() === String(detectedFont).toLowerCase()
     );
-    if (!hasOpt) addCustomFontOption(docFont);
-    els.fontFamilySelect.value = docFont;
+    if (!hasOpt) addCustomFontOption(detectedFont);
+    els.fontFamilySelect.value = detectedFont;
   }
 
-  // Compute ONE unified body em-size AND ONE unified table em-size from pure word heights!
-  const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
-  const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
-  const unifiedBodyFontRatio = Math.max(0.01, Math.min(0.025, pageBodyWordH / 0.72));
-  const unifiedTableFontRatio = Math.max(0.0075, Math.min(0.02, pageTableWordH / 0.74));
-
-  // Helper: estimate wrapped line count inside a table cell to ensure zero overflow across table borders
-  const estimateWrappedLineCount = (textStr, family, fontPx, bold, maxWpx) => {
-    if (!maxWpx || maxWpx < 12) return 1;
-    const hardLines = String(textStr || '').split('\n');
-    let totalLines = 0;
-    for (const hl of hardLines) {
-      const words = hl.split(/\s+/).filter(Boolean);
-      if (words.length === 0) {
-        totalLines += 1;
-        continue;
-      }
-      let cur = '';
-      for (const w of words) {
-        const cand = cur ? `${cur} ${w}` : w;
-        if (cur && measureTextWidthPx(cand, family, fontPx, bold, false) > maxWpx) {
-          totalLines += 1;
-          cur = w;
-        } else {
-          cur = cand;
-        }
-      }
-      totalLines += 1;
-    }
-    return Math.max(1, totalLines);
-  };
-
-  // Remove any previous auto-converted text annotations on this page (keep user manual drawings/signatures)
-  state.annotations = state.annotations.filter(
-    (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
-  );
-
-  const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
-  const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
-
-  for (const b of blocks) {
-    const inTable = Boolean(b.inTable);
-    const nx = clamp01(inTable && b.cellX != null ? b.cellX : b.x);
-    const ny = clamp01(inTable && b.cellY != null ? b.cellY : b.y);
-    const nw = Math.min(1 - nx, Math.max(0.014, Number(inTable && b.cellW != null ? b.cellW : b.w) || 0.04));
-    const nh = Math.min(1 - ny, Math.max(0.011, Number(inTable && b.cellH != null ? b.cellH : b.h) || 0.018));
-    const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
-    const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
-    const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
-    const relToBody = blkWordH / Math.max(0.005, baseWordH);
-
-    // Snap normal text within ±22% of median to the EXACT SAME uniform size (separate uniform size for tables!)
-    let fontSizeRatio;
-    if (relToBody >= 0.78 && relToBody <= 1.22) {
-      fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
-    } else {
-      fontSizeRatio = Math.max(inTable ? 0.0072 : 0.0085, Math.min(0.044, blkWordH / 0.72));
-    }
-
-    // Sample only line 1 on offCanvas for crisp ink color, paper bg, and strict bold check
-    const sampleH = isParagraph
-      ? Math.min(nh, Math.max(0.011, Number(b.firstLineH) || blkWordH * 1.45))
-      : nh;
-    const sample = analyzeCanvasBoxStyle(
-      clamp01(b.x),
-      clamp01(b.y),
-      Math.max(0.014, Number(b.w) || nw),
-      sampleH,
-      b.firstLineText || b.text,
-      offCanvas
-    );
-
-    const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
-    const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
-
-    // Auto-fit font inside table cells so wrapped text NEVER overflows across cell borders!
-    if (inTable) {
-      const cellWpx = Math.max(16, nw * refPageW - 6);
-      const cellHpx = Math.max(12, nh * refPageH - 2);
-      let curFontPx = fontSizeRatio * refPageH;
-      let guard = 0;
-      while (guard < 12) {
-        const estLines = estimateWrappedLineCount(b.text, docFont, curFontPx, Boolean(isBold), cellWpx);
-        const estH = estLines * curFontPx * 1.16;
-        if (estH <= cellHpx + 1 || curFontPx <= refPageH * 0.0068) break;
-        curFontPx *= 0.92;
-        guard += 1;
-      }
-      fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
-    }
-
-    const lineHeightRatio =
-      !inTable && isParagraph && Number(b.lineStepRatio) > 0
-        ? Math.max(fontSizeRatio * 1.12, Math.min(fontSizeRatio * 2.0, Number(b.lineStepRatio)))
-        : inTable
-        ? fontSizeRatio * 1.16
-        : null;
-
-    state.annotations.push({
-      id: genId(),
-      pageId: pageSpec.id,
-      origin: 'ocr-converted',
-      type: 'text',
-      x: nx,
-      y: ny,
-      bgW: nw,
-      bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.18),
-      ...(inTable
-        ? {
-            inTable: true,
-            cellX: nx,
-            cellY: ny,
-            cellW: nw,
-            cellH: nh,
-          }
-        : {}),
-      text: b.text,
-      fontFamily: docFont,
-      fontSizeRatio,
-      color: sample.valid ? sample.inkColor : '#141414',
-      bold: Boolean(isBold),
-      italic: false,
-      bgColor: sample.valid ? sample.bgColor : '#ffffff',
-      align: b.align || 'left',
-      isParagraph,
-      lineHeightRatio,
-    });
-  }
-
-  state.convertedPages.add(pageSpec.id);
-  return { count: blocks.length, font: docFont };
+  return { data, blocks, detectedFont, offCanvas, ocrKey };
 }
 
+/**
+ * Mode 1 (Recommended Default): High-DPI Scan OCR -> Click-to-Edit directly on the original page.
+ * Leaves watermarks (Garuda/panrb), blue stamps, signatures, and untouched table rows 100% original!
+ */
 async function runOcrOnCurrentPage() {
   if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
   const pageSpec = state.pages[state.currentPageIdx];
@@ -1723,47 +1660,59 @@ async function runOcrOnCurrentPage() {
   const origBannerBtnText = els.ocrBannerBtn ? els.ocrBannerBtn.textContent : '';
   if (els.ocrBannerBtn) {
     els.ocrBannerBtn.disabled = true;
-    els.ocrBannerBtn.textContent = '⏳ Mengonversi halaman...';
+    els.ocrBannerBtn.textContent = '⏳ Memindai OCR 260 DPI...';
   }
   if (els.ocrAllBtn) els.ocrAllBtn.disabled = true;
-  showToast(`Mengonversi seluruh tulisan halaman ${state.currentPageIdx + 1} ke teks seragam...`);
+  showToast(`Memindai OCR resolusi tinggi halaman ${state.currentPageIdx + 1}...`);
 
   try {
-    const result = await convertSinglePageSpecToEditable(pageSpec);
-    if (result.count === 0) {
+    // Clear previous full-page conversion on this page if user switched back to clean Click-to-Edit mode
+    state.convertedPages.delete(pageSpec.id);
+    state.annotations = state.annotations.filter(
+      (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
+    );
+
+    const { blocks, detectedFont, data } = await scanPageOcrData(pageSpec);
+    if (blocks.length === 0) {
       showToast('Tidak ada teks yang terbaca pada halaman ini. Coba ganti bahasa OCR.', 'error');
       return;
     }
 
-    pushHistory();
     setActiveTool('edit-text');
-    await renderThumbnails();
     await renderActivePage();
     const fontLabel =
-      result.font === 'times'
+      detectedFont === 'times'
         ? 'Times New Roman'
-        : result.font === 'helvetica'
+        : detectedFont === 'helvetica'
         ? 'Helvetica / Arial'
-        : result.font;
+        : detectedFont;
+    const tblNote = data.tableDetected ? ' · Tabel terdeteksi rapi' : '';
     showToast(
-      `Halaman ${state.currentPageIdx + 1} dikonversi penuh! ${result.count} blok teks seragam (${fontLabel}) — klik teks mana saja untuk mengedit kata.`,
+      `OCR siap! ${blocks.length} paragraf/sel terdeteksi (Font: ${fontLabel}${tblNote}) — klik teks mana saja untuk edit langsung.`,
       'success'
     );
   } catch (err) {
-    showToast(err.message || 'Gagal mengonversi halaman ke teks editable.', 'error');
+    showToast(err.message || 'Gagal menjalankan OCR pada halaman ini.', 'error');
   } finally {
     state.ocrBusy = false;
     if (els.ocrBannerBtn) {
       els.ocrBannerBtn.disabled = false;
-      els.ocrBannerBtn.textContent = origBannerBtnText || '✨ Convert Halaman Ini';
+      els.ocrBannerBtn.textContent = origBannerBtnText || '🔎 Scan OCR (Edit Langsung)';
     }
     if (els.ocrAllBtn) els.ocrAllBtn.disabled = false;
     syncUiState();
   }
 }
 
-async function runOcrOnAllPages() {
+/**
+ * Mode 2 (Optional): Convert all non-stamped text blocks on the active page into uniform editable vector text.
+ * Automatically skips colored stamps/signatures and fits every paragraph/table cell strictly inside its original height!
+ */
+async function convertCurrentPageFullUniform() {
   if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
+  const pageSpec = state.pages[state.currentPageIdx];
+  if (!pageSpec) return;
+
   commitActiveTextEditor();
   state.ocrBusy = true;
   syncUiState();
@@ -1772,49 +1721,143 @@ async function runOcrOnAllPages() {
   if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = true;
   if (els.ocrAllBtn) {
     els.ocrAllBtn.disabled = true;
-    els.ocrAllBtn.textContent = `⏳ 0/${state.pages.length} hal...`;
+    els.ocrAllBtn.textContent = '⏳ Mengonversi halaman...';
   }
+  showToast(`Mengonversi teks halaman ${state.currentPageIdx + 1} menjadi teks vektor seragam...`);
 
-  let convertedCount = 0;
-  let totalBlocks = 0;
   try {
-    for (let i = 0; i < state.pages.length; i += 1) {
-      const spec = state.pages[i];
-      if (els.ocrAllBtn) els.ocrAllBtn.textContent = `⏳ Hal. ${i + 1}/${state.pages.length}...`;
-      showToast(`Mengonversi halaman ${i + 1} dari ${state.pages.length} ke teks editable seragam...`);
-      const res = await convertSinglePageSpecToEditable(spec);
-      if (res.count > 0) {
-        convertedCount += 1;
-        totalBlocks += res.count;
-      }
-      // Refresh active canvas immediately after active page is converted so user sees instant feedback
-      if (i === state.currentPageIdx) {
-        await renderActivePage();
-      }
+    const { data, blocks, detectedFont, offCanvas } = await scanPageOcrData(pageSpec);
+    if (blocks.length === 0) {
+      showToast('Tidak ada teks yang terbaca pada halaman ini.', 'error');
+      return;
     }
 
+    const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
+    const pageTableWordH = Number(data.pageTableFontH) || pageBodyWordH;
+    // True em-size ratio: body words span ~0.88x em (not 0.72!), compact table cells ~0.80x em
+    const unifiedBodyFontRatio = Math.max(0.0085, Math.min(0.022, pageBodyWordH / 0.88));
+    const unifiedTableFontRatio = Math.max(0.0068, Math.min(0.016, pageTableWordH / 0.80));
+
+    state.annotations = state.annotations.filter(
+      (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
+    );
+
+    const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
+    const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
+    let skippedStamps = 0;
+
+    for (const b of blocks) {
+      const inTable = Boolean(b.inTable);
+      const nx = clamp01(b.x);
+      const ny = clamp01(b.y);
+      const nw = Math.min(1 - nx, Math.max(0.014, Number(b.w) || 0.04));
+      const nh = Math.min(1 - ny, Math.max(0.011, Number(b.h) || 0.018));
+      const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
+      const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
+      const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
+      const relToBody = blkWordH / Math.max(0.004, baseWordH);
+
+      const sampleH = isParagraph
+        ? Math.min(nh, Math.max(0.011, Number(b.firstLineH) || blkWordH * 1.4))
+        : nh;
+      const sample = analyzeCanvasBoxStyle(nx, ny, nw, sampleH, b.firstLineText || b.text, offCanvas);
+
+      // Protect blue/red stamps & wet signatures (e.g. Minister stamp over name) from being covered by white box!
+      if (sample.hasColoredStamp) {
+        skippedStamps += 1;
+        continue;
+      }
+
+      const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
+      let fontSizeRatio;
+      if (relToBody >= 0.78 && relToBody <= 1.22) {
+        fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
+      } else {
+        const div = inTable ? 0.80 : isAllCaps ? 0.74 : 0.88;
+        fontSizeRatio = Math.max(inTable ? 0.0068 : 0.0085, Math.min(0.038, blkWordH / div));
+      }
+
+      const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
+
+      // Strict Row-Height Guard: ensure NO paragraph or table cell ever wraps beyond its original line count!
+      if (isParagraph && nw > 0.03) {
+        const maxWpx = Math.max(16, nw * refPageW - (inTable ? 6 : 2));
+        const maxLines = Math.max(1, Number(b.lineCount) || 1);
+        const maxBoxHpx = Math.max(12, nh * refPageH + 2);
+        const lhMult = inTable ? 1.16 : 1.30;
+        let curFontPx = fontSizeRatio * refPageH;
+        let guard = 0;
+        while (guard < 14 && curFontPx > Math.max(6.5, refPageH * 0.0068)) {
+          const estLines = estimateWrappedLinesPx(b.text, detectedFont, curFontPx, Boolean(isBold), maxWpx);
+          if (estLines <= maxLines && estLines * curFontPx * lhMult <= maxBoxHpx + 3) break;
+          curFontPx *= 0.94;
+          guard += 1;
+        }
+        fontSizeRatio = Math.max(0.0068, curFontPx / refPageH);
+      }
+
+      const lineHeightRatio =
+        !inTable && isParagraph && Number(b.lineStepRatio) > 0
+          ? Math.max(fontSizeRatio * 1.08, Math.min(fontSizeRatio * 1.9, Number(b.lineStepRatio)))
+          : inTable
+          ? fontSizeRatio * 1.16
+          : null;
+
+      state.annotations.push({
+        id: genId(),
+        pageId: pageSpec.id,
+        origin: 'ocr-converted',
+        type: 'text',
+        x: nx,
+        y: ny,
+        bgW: nw,
+        bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.16),
+        ...(inTable
+          ? {
+              inTable: true,
+              cellX: nx,
+              cellY: ny,
+              cellW: nw,
+              cellH: nh,
+            }
+          : {}),
+        text: b.text,
+        fontFamily: detectedFont,
+        fontSizeRatio,
+        color: sample.valid ? sample.inkColor : '#141414',
+        bold: Boolean(isBold),
+        italic: false,
+        bgColor: sample.valid ? sample.bgColor : '#ffffff',
+        align: b.align || 'left',
+        isParagraph,
+        lineHeightRatio,
+      });
+    }
+
+    state.convertedPages.add(pageSpec.id);
     pushHistory();
     setActiveTool('edit-text');
     await renderThumbnails();
     await renderActivePage();
     const fontLabel =
-      state.documentFont === 'times'
+      detectedFont === 'times'
         ? 'Times New Roman'
-        : state.documentFont === 'helvetica'
+        : detectedFont === 'helvetica'
         ? 'Helvetica / Arial'
-        : state.documentFont || 'Bookman Old Style';
+        : detectedFont;
+    const stampMsg = skippedStamps > 0 ? ` (${skippedStamps} area stempel/TTD dijaga utuh)` : '';
     showToast(
-      `Selesai! ${convertedCount}/${state.pages.length} halaman (${totalBlocks} blok) dikonversi seragam (${fontLabel}). Edit kata mana saja lalu Simpan PDF!`,
+      `Konversi halaman ${state.currentPageIdx + 1} selesai (${fontLabel})${stampMsg} — klik teks mana saja untuk edit.`,
       'success'
     );
   } catch (err) {
-    showToast(err.message || 'Proses konversi semua halaman terhenti.', 'error');
+    showToast(err.message || 'Gagal mengonversi halaman ke teks editable.', 'error');
   } finally {
     state.ocrBusy = false;
     if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = false;
     if (els.ocrAllBtn) {
       els.ocrAllBtn.disabled = false;
-      els.ocrAllBtn.textContent = origAllText || '📚 Convert Semua Halaman';
+      els.ocrAllBtn.textContent = origAllText || '✨ Convert Full Hal.';
     }
     syncUiState();
   }
@@ -1824,17 +1867,17 @@ async function applyCurrentFontToAllText() {
   const chosen = state.fontFamily || 'Bookman Old Style';
   await ensureGoogleFontLoaded(chosen);
   let changed = 0;
+  const curPageId = state.pages[state.currentPageIdx]?.id;
   for (const ann of state.annotations) {
-    if (ann.type === 'text') {
+    if (ann.type === 'text' && (!curPageId || ann.pageId === curPageId)) {
       ann.fontFamily = chosen;
       changed += 1;
     }
   }
-  state.documentFont = chosen;
   if (changed > 0) {
     pushHistory();
     renderAnnotations();
-    showToast(`Font "${chosen}" diterapkan ke seluruh ${changed} blok teks di dokumen!`, 'success');
+    showToast(`Font "${chosen}" diterapkan ke seluruh ${changed} blok teks di halaman ini!`, 'success');
   }
 }
 
@@ -3191,10 +3234,10 @@ if (els.ocrBannerBtn) {
   els.ocrBannerBtn.addEventListener('click', runOcrOnCurrentPage);
 }
 if (els.ocrAllBtn) {
-  els.ocrAllBtn.addEventListener('click', runOcrOnAllPages);
+  els.ocrAllBtn.addEventListener('click', convertCurrentPageFullUniform);
 }
 if (els.ocrAllRibbonBtn) {
-  els.ocrAllRibbonBtn.addEventListener('click', runOcrOnAllPages);
+  els.ocrAllRibbonBtn.addEventListener('click', convertCurrentPageFullUniform);
 }
 if (els.applyFontAllBtn) {
   els.applyFontAllBtn.addEventListener('click', applyCurrentFontToAllText);

@@ -62,11 +62,11 @@
           <button type="button" class="ed-tool-btn active" data-ed-tool="edit-text" title="Klik langsung tulisan pada PDF untuk mengedit &amp; menggantinya">
             <span class="ed-ico">📝</span><span>Edit Teks</span>
           </button>
-          <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi seluruh tulisan scan halaman ini menjadi teks editable seragam" disabled>
-            <span class="ed-ico">✨</span><span>Convert Hal.</span>
+          <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Scan OCR presisi (260 DPI + anti-watermark + tabel miring) agar teks bisa diklik-edit tanpa merusak tampilan asli" disabled>
+            <span class="ed-ico">🔎</span><span>Scan OCR</span>
           </button>
-          <button id="edOcrAllRibbonBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi SEMUA halaman PDF scan sekaligus menjadi teks editable seragam" disabled>
-            <span class="ed-ico">📚</span><span>Convert All</span>
+          <button id="edOcrAllRibbonBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi seluruh tulisan halaman aktif menjadi teks vektor seragam (otomatis melewati stempel/TTD)" disabled>
+            <span class="ed-ico">✨</span><span>Convert Hal.</span>
           </button>
           <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk menambah teks baru (T)">
             <span class="ed-ico">T</span><span>Type Text</span>
@@ -228,7 +228,7 @@
     <div id="edOcrBanner" class="ed-ocr-banner hidden">
       <div class="ed-ocr-banner-msg">
         <span>📷</span>
-        <span id="edOcrBannerText"><strong>PDF Scan Terdeteksi:</strong> Konversi langsung seluruh tulisan halaman (atau semua halaman) ke teks editable seragam agar hasil editan menyatu 100% tanpa belang font!</span>
+        <span id="edOcrBannerText"><strong>PDF Scan Terdeteksi:</strong> Klik <strong>Scan OCR</strong> untuk klik-edit langsung paragraf &amp; sel tabel tanpa merusak watermark/stempel, atau <strong>Convert Full Hal.</strong> untuk menyeragamkan semua teks halaman.</span>
       </div>
       <div class="ed-ocr-banner-actions">
         <select id="edOcrLangSelect" class="ed-mini-select" title="Bahasa OCR">
@@ -236,8 +236,8 @@
           <option value="ind">Indonesia</option>
           <option value="eng">English</option>
         </select>
-        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">✨ Convert Halaman Ini</button>
-        <button id="edOcrAllBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">📚 Convert Semua Halaman</button>
+        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">🔎 Scan OCR (Edit Langsung)</button>
+        <button id="edOcrAllBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">✨ Convert Full Hal.</button>
       </div>
     </div>
 
@@ -376,6 +376,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-7"></script>
+  <script type="module" src="/editor.js?v=20261215-8"></script>
 </body>
 </html>

@@ -969,12 +969,24 @@ async function ocrPdf(buffer, options = {}) {
   }
 }
 
+function lineYAt(hl, x) {
+  const dx = hl.x2 - hl.x1;
+  if (Math.abs(dx) < 1) return (hl.y1 + hl.y2) / 2;
+  const t = Math.max(0, Math.min(1, (x - hl.x1) / dx));
+  return hl.y1 + (hl.y2 - hl.y1) * t;
+}
+
+function lineXAt(vl, y) {
+  const dy = vl.y2 - vl.y1;
+  if (Math.abs(dy) < 1) return (vl.x1 + vl.x2) / 2;
+  const t = Math.max(0, Math.min(1, (y - vl.y1) / dy));
+  return vl.x1 + (vl.x2 - vl.x1) * t;
+}
+
 /**
- * Pixel-exact Table Grid Line Detector (runs in ~15–25ms via sharp raw grayscale buffer).
- * Finds horizontal & vertical table border segments so OCR text blocks:
- *  - NEVER bleed across vertical column borders
- *  - NEVER merge across horizontal row borders
- *  - STAY clamped strictly inside cell walls so table borders remain 100% intact!
+ * Skew-Tolerant Table Grid Line Detector (handles scanned pages tilted up to ±3°,
+ * ignores light gray background watermarks like Garuda/"panrb", runs in ~20–35ms).
+ * Chains collinear dark micro-segments into true sloped line equations { x1, y1, x2, y2 }.
  */
 async function detectTableGridLines(imageBuffer) {
   try {
@@ -988,13 +1000,16 @@ async function detectTableGridLines(imageBuffer) {
     const height = info.height;
     if (width < 120 || height < 120) return { vLines: [], hLines: [], width, height };
 
-    const darkThreshold = 185;
-    const minHRun = Math.max(70, Math.floor(width * 0.10));
-    const minVRun = Math.max(32, Math.floor(height * 0.032));
+    // Strict dark threshold ignores light-gray watermarks (luma 200-245) while catching printed table borders
+    const darkThreshold = 155;
+    const minMicroH = Math.max(20, Math.floor(width * 0.018));
+    const minTotalH = Math.max(85, Math.floor(width * 0.12));
+    const minMicroV = Math.max(18, Math.floor(height * 0.012));
+    const minTotalV = Math.max(36, Math.floor(height * 0.035));
     const maxGap = 2;
 
-    // 1. Scan horizontal dark runs
-    const rawH = [];
+    // 1. Detect horizontal micro-runs then chain them across ±2px vertical steps (handles 1–3° skew!)
+    const microH = [];
     for (let y = 0; y < height; y += 1) {
       const rowOff = y * width;
       let start = -1;
@@ -1008,43 +1023,74 @@ async function detectTableGridLines(imageBuffer) {
         } else if (start !== -1) {
           gap += 1;
           if (gap > maxGap) {
-            if (lastDark - start + 1 >= minHRun) {
-              rawH.push({ y, x1: start, x2: lastDark });
+            if (lastDark - start + 1 >= minMicroH) {
+              microH.push({ x1: start, y1: y, x2: lastDark, y2: y });
             }
             start = -1;
             gap = 0;
           }
         }
       }
-      if (start !== -1 && lastDark - start + 1 >= minHRun) {
-        rawH.push({ y, x1: start, x2: lastDark });
+      if (start !== -1 && lastDark - start + 1 >= minMicroH) {
+        microH.push({ x1: start, y1: y, x2: lastDark, y2: y });
       }
     }
 
-    // Merge adjacent horizontal runs (thickness 1–4px) into single clean line segments
+    // Sort left-to-right and chain collinear micro-runs into sloped horizontal lines
+    microH.sort((a, b) => a.x1 - b.x1 || a.y1 - b.y1);
+    const chainedH = [];
+    for (const seg of microH) {
+      let attached = false;
+      for (let i = chainedH.length - 1; i >= 0; i -= 1) {
+        const c = chainedH[i];
+        const gapX = seg.x1 - c.x2;
+        if (gapX >= -12 && gapX <= 16 && Math.abs(seg.y1 - c.y2) <= 2) {
+          if (seg.x2 > c.x2) {
+            c.x2 = seg.x2;
+            c.y2 = seg.y2;
+          }
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) {
+        chainedH.push({ x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2 });
+      }
+    }
+
+    // Filter to real table horizontal borders and deduplicate thick (2–4px) borders
+    const longH = chainedH
+      .filter((c) => c.x2 - c.x1 >= minTotalH && Math.abs(c.y2 - c.y1) <= (c.x2 - c.x1) * 0.08)
+      .sort((a, b) => (a.y1 + a.y2) - (b.y1 + b.y2) || a.x1 - b.x1);
+
     const hLines = [];
-    for (const seg of rawH) {
+    for (const seg of longH) {
       let merged = false;
       for (let i = hLines.length - 1; i >= 0; i -= 1) {
         const prev = hLines[i];
-        if (seg.y - prev.yMax > 3) break;
         const overlap = Math.min(prev.x2, seg.x2) - Math.max(prev.x1, seg.x1);
-        if (overlap >= Math.min(prev.x2 - prev.x1, seg.x2 - seg.x1) * 0.6) {
-          prev.yMax = seg.y;
-          prev.y = Math.round((prev.yMin + prev.yMax) / 2);
-          prev.x1 = Math.min(prev.x1, seg.x1);
-          prev.x2 = Math.max(prev.x2, seg.x2);
+        if (overlap <= 0) continue;
+        const midX = (Math.max(prev.x1, seg.x1) + Math.min(prev.x2, seg.x2)) / 2;
+        if (Math.abs(lineYAt(prev, midX) - lineYAt(seg, midX)) <= 5) {
+          if (seg.x1 < prev.x1) { prev.x1 = seg.x1; prev.y1 = seg.y1; }
+          if (seg.x2 > prev.x2) { prev.x2 = seg.x2; prev.y2 = seg.y2; }
           merged = true;
           break;
         }
       }
       if (!merged) {
-        hLines.push({ y: seg.y, yMin: seg.y, yMax: seg.y, x1: seg.x1, x2: seg.x2 });
+        hLines.push({
+          x1: seg.x1,
+          y1: seg.y1,
+          x2: seg.x2,
+          y2: seg.y2,
+          y: Math.round((seg.y1 + seg.y2) / 2),
+        });
       }
     }
 
-    // 2. Scan vertical dark runs
-    const rawV = [];
+    // 2. Detect vertical micro-runs then chain them across ±2px horizontal steps (handles 1–3° skew!)
+    const microV = [];
     for (let x = 0; x < width; x += 1) {
       let start = -1;
       let gap = 0;
@@ -1057,47 +1103,71 @@ async function detectTableGridLines(imageBuffer) {
         } else if (start !== -1) {
           gap += 1;
           if (gap > maxGap) {
-            if (lastDark - start + 1 >= minVRun) {
-              rawV.push({ x, y1: start, y2: lastDark });
+            if (lastDark - start + 1 >= minMicroV) {
+              microV.push({ x1: x, y1: start, x2: x, y2: lastDark });
             }
             start = -1;
             gap = 0;
           }
         }
       }
-      if (start !== -1 && lastDark - start + 1 >= minVRun) {
-        rawV.push({ x, y1: start, y2: lastDark });
+      if (start !== -1 && lastDark - start + 1 >= minMicroV) {
+        microV.push({ x1: x, y1: start, x2: x, y2: lastDark });
       }
     }
 
-    // Merge adjacent vertical runs (thickness 1–4px)
+    microV.sort((a, b) => a.y1 - b.y1 || a.x1 - b.x1);
+    const chainedV = [];
+    for (const seg of microV) {
+      let attached = false;
+      for (let i = chainedV.length - 1; i >= 0; i -= 1) {
+        const c = chainedV[i];
+        const gapY = seg.y1 - c.y2;
+        if (gapY >= -12 && gapY <= 16 && Math.abs(seg.x1 - c.x2) <= 2) {
+          if (seg.y2 > c.y2) {
+            c.y2 = seg.y2;
+            c.x2 = seg.x2;
+          }
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) {
+        chainedV.push({ x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2 });
+      }
+    }
+
+    const longV = chainedV
+      .filter((c) => c.y2 - c.y1 >= minTotalV && Math.abs(c.x2 - c.x1) <= (c.y2 - c.y1) * 0.08)
+      .sort((a, b) => (a.x1 + a.x2) - (b.x1 + b.x2) || a.y1 - b.y1);
+
     const vLines = [];
-    for (const seg of rawV) {
+    for (const seg of longV) {
       let merged = false;
       for (let i = vLines.length - 1; i >= 0; i -= 1) {
         const prev = vLines[i];
-        if (seg.x - prev.xMax > 3) break;
         const overlap = Math.min(prev.y2, seg.y2) - Math.max(prev.y1, seg.y1);
-        if (overlap >= Math.min(prev.y2 - prev.y1, seg.y2 - seg.y1) * 0.6) {
-          prev.xMax = seg.x;
-          prev.x = Math.round((prev.xMin + prev.xMax) / 2);
-          prev.y1 = Math.min(prev.y1, seg.y1);
-          prev.y2 = Math.max(prev.y2, seg.y2);
+        if (overlap <= 0) continue;
+        const midY = (Math.max(prev.y1, seg.y1) + Math.min(prev.y2, seg.y2)) / 2;
+        if (Math.abs(lineXAt(prev, midY) - lineXAt(seg, midY)) <= 5) {
+          if (seg.y1 < prev.y1) { prev.y1 = seg.y1; prev.x1 = seg.x1; }
+          if (seg.y2 > prev.y2) { prev.y2 = seg.y2; prev.x2 = seg.x2; }
           merged = true;
           break;
         }
       }
       if (!merged) {
-        vLines.push({ x: seg.x, xMin: seg.x, xMax: seg.x, y1: seg.y1, y2: seg.y2 });
+        vLines.push({
+          x1: seg.x1,
+          y1: seg.y1,
+          x2: seg.x2,
+          y2: seg.y2,
+          x: Math.round((seg.x1 + seg.x2) / 2),
+        });
       }
     }
 
-    return {
-      width,
-      height,
-      hLines: hLines.map(({ y, yMin, yMax, x1, x2 }) => ({ y, yMin, yMax, x1, x2 })),
-      vLines: vLines.map(({ x, xMin, xMax, y1, y2 }) => ({ x, xMin, xMax, y1, y2 })),
-    };
+    return { width, height, hLines, vLines };
   } catch {
     return { vLines: [], hLines: [], width: 0, height: 0 };
   }
@@ -1106,9 +1176,9 @@ async function detectTableGridLines(imageBuffer) {
 function hasVerticalBorderBetween(xLeft, xRight, midY, vLines) {
   if (!vLines || vLines.length === 0) return false;
   for (const vl of vLines) {
-    if (vl.x >= xLeft - 2 && vl.x <= xRight + 2 && midY >= vl.y1 - 4 && midY <= vl.y2 + 4) {
-      return true;
-    }
+    if (midY < vl.y1 - 4 || midY > vl.y2 + 4) continue;
+    const vx = lineXAt(vl, midY);
+    if (vx >= xLeft - 2 && vx <= xRight + 2) return true;
   }
   return false;
 }
@@ -1116,9 +1186,9 @@ function hasVerticalBorderBetween(xLeft, xRight, midY, vLines) {
 function hasHorizontalBorderBetween(yTop, yBottom, midX, hLines) {
   if (!hLines || hLines.length === 0) return false;
   for (const hl of hLines) {
-    if (hl.y >= yTop - 2 && hl.y <= yBottom + 2 && midX >= hl.x1 - 4 && midX <= hl.x2 + 4) {
-      return true;
-    }
+    if (midX < hl.x1 - 4 || midX > hl.x2 + 4) continue;
+    const hy = lineYAt(hl, midX);
+    if (hy >= yTop - 2 && hy <= yBottom + 2) return true;
   }
   return false;
 }
@@ -1127,36 +1197,42 @@ function findEnclosingTableCell(cx, cy, vLines, hLines) {
   if ((!vLines || vLines.length < 2) && (!hLines || hLines.length < 2)) return null;
 
   let leftLine = null;
+  let leftX = -Infinity;
   let rightLine = null;
+  let rightX = Infinity;
   for (const vl of vLines || []) {
     if (cy < vl.y1 - 4 || cy > vl.y2 + 4) continue;
-    if (vl.x <= cx) {
-      if (!leftLine || vl.x > leftLine.x) leftLine = vl;
-    } else if (!rightLine || vl.x < rightLine.x) {
-      rightLine = vl;
+    const vx = lineXAt(vl, cy);
+    if (vx <= cx) {
+      if (vx > leftX) { leftX = vx; leftLine = vl; }
+    } else if (vx < rightX) {
+      rightX = vx; rightLine = vl;
     }
   }
 
   let topLine = null;
+  let topY = -Infinity;
   let bottomLine = null;
+  let bottomY = Infinity;
   for (const hl of hLines || []) {
     if (cx < hl.x1 - 4 || cx > hl.x2 + 4) continue;
-    if (hl.y <= cy) {
-      if (!topLine || hl.y > topLine.y) topLine = hl;
-    } else if (!bottomLine || hl.y < bottomLine.y) {
-      bottomLine = hl;
+    const hy = lineYAt(hl, cx);
+    if (hy <= cy) {
+      if (hy > topY) { topY = hy; topLine = hl; }
+    } else if (hy < bottomY) {
+      bottomY = hy; bottomLine = hl;
     }
   }
 
   // Must be enclosed by at least 2 vertical borders AND at least 1 horizontal border (real table cell!)
   if (!leftLine || !rightLine || (!topLine && !bottomLine)) return null;
-  if (rightLine.x - leftLine.x < 14) return null;
+  if (rightX - leftX < 14) return null;
 
   return {
-    left: leftLine.xMax ?? leftLine.x,
-    right: rightLine.xMin ?? rightLine.x,
-    top: topLine ? (topLine.yMax ?? topLine.y) : null,
-    bottom: bottomLine ? (bottomLine.yMin ?? bottomLine.y) : null,
+    left: Math.round(leftX),
+    right: Math.round(rightX),
+    top: topLine ? Math.round(topY) : null,
+    bottom: bottomLine ? Math.round(bottomY) : null,
     key: `${leftLine.x}:${rightLine.x}:${topLine ? topLine.y : 'T'}:${bottomLine ? bottomLine.y : 'B'}`,
   };
 }
@@ -1200,15 +1276,16 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     // Discard giant artifacts (e.g. table borders misread as a single tall glyph)
     if (height > pageH * 0.22 || width > pageW * 0.98) continue;
 
-    // Discard OCR border-line noise glyphs ("|", "I", "l", "[", "]", "_") sitting directly on a table border!
+    // Discard OCR border-line noise glyphs ("|", "I", "l", "[", "]", "_") sitting directly on a sloped table border!
+    // Keeps legitimate "|" separators inside cell text (e.g. "S-1 ILMU HUKUM | S-1 HUKUM").
     if (/^[|Il!\[\]_—–\-=.,:;]{1,2}$/.test(text)) {
       const cx = left + width / 2;
       const cy = top + height / 2;
       const onVBorder = vLines.some(
-        (vl) => Math.abs(cx - vl.x) <= 6 && cy >= vl.y1 - 4 && cy <= vl.y2 + 4
+        (vl) => cy >= vl.y1 - 4 && cy <= vl.y2 + 4 && Math.abs(cx - lineXAt(vl, cy)) <= 6
       );
       const onHBorder = hLines.some(
-        (hl) => Math.abs(cy - hl.y) <= 5 && cx >= hl.x1 - 4 && cx <= hl.x2 + 4
+        (hl) => cx >= hl.x1 - 4 && cx <= hl.x2 + 4 && Math.abs(cy - lineYAt(hl, cx)) <= 5
       );
       if (onVBorder || onHBorder) continue;
     }
@@ -1510,11 +1587,14 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       const cellH = Number(((cBottom - cTop) / pageH).toFixed(5));
       cellBounds = { cellX, cellY, cellW, cellH };
 
-      // Keep the editable box cleanly INSIDE the cell borders (never erasing borders!)
-      outX = cellX;
-      outW = cellW;
+      // Keep the editable box tightly around the ACTUAL text inside cell walls
+      // (so background watermarks like Garuda/"panrb" and sibling blocks in tall cells are NOT wiped out!)
+      outX = Math.max(cellX, p.x);
       outY = Math.max(cellY, p.y);
-      outH = Math.min(cellY + cellH - outY, Math.max(p.h, medWordH * 1.35));
+      const maxRight = cellX + cellW;
+      const maxBottom = cellY + cellH;
+      outW = Math.max(0.012, Math.min(maxRight - outX, p.w));
+      outH = Math.max(0.01, Math.min(maxBottom - outY, p.h));
 
       // Auto-center short numeric cells (No. / Alokasi Formasi) and centered header cells
       const textCenter = p.x + p.w / 2;
@@ -1522,6 +1602,10 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       const isShortNumber = /^[\d.,\-/]{1,6}$/.test(text);
       const isCenteredInCell = p.w < cellW * 0.78 && Math.abs(textCenter - cellCenter) <= cellW * 0.16;
       align = isShortNumber || isCenteredInCell ? 'center' : 'left';
+      if (align === 'center') {
+        outX = cellX;
+        outW = cellW;
+      }
     } else if (p._allCentered) {
       align = 'center';
     } else if (lineCount >= 2) {
@@ -1617,14 +1701,19 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
   const imgPath = path.join(workDir, 'page.png');
 
   try {
-    // Normalize to crisp grayscale PNG with mild contrast boost for cleaner scanned-text OCR
+    // Pre-process for crisp OCR & table-line detection:
+    // linear(1.38, -62) washes light gray watermarks (Garuda / "panrb", luma 200-245) cleanly to pure white
+    // while keeping printed dark text & thin table borders razor-sharp for Tesseract!
     const pngBuf = await sharp(imageBuffer, { failOn: 'none' })
       .flatten({ background: '#ffffff' })
+      .greyscale()
+      .linear(1.38, -62)
+      .sharpen({ sigma: 0.7 })
       .png({ compressionLevel: 3 })
       .toBuffer();
     await fsp.writeFile(imgPath, pngBuf);
 
-    // Detect pixel-exact table grid lines in parallel with Tesseract TSV!
+    // Detect skew-tolerant table grid lines in parallel with Tesseract TSV!
     const [gridLines, tsvResult] = await Promise.all([
       detectTableGridLines(pngBuf),
       execFileAsync(
