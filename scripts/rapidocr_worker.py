@@ -28,61 +28,56 @@ def _build_engine():
     try:
         from rapidocr import EngineType, LangRec, ModelType, OCRVersion, RapidOCR
 
-        attempts = [
-            (
-                "rapidocr-ppocrv5-latin",
-                {
-                    "Global.use_cls": False,
-                    "Global.text_score": 0.35,
-                    "Det.engine_type": EngineType.ONNXRUNTIME,
-                    "Det.model_type": ModelType.MOBILE,
-                    "Det.ocr_version": OCRVersion.PPOCRV4,
-                    "Det.box_thresh": 0.42,
-                    "Det.unclip_ratio": 1.6,
-                    "Rec.engine_type": EngineType.ONNXRUNTIME,
-                    "Rec.lang_type": LangRec.LATIN,
-                    "Rec.model_type": ModelType.MOBILE,
-                    "Rec.ocr_version": OCRVersion.PPOCRV5,
-                    "EngineConfig.onnxruntime.intra_op_num_threads": 2,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                },
-            ),
-            (
-                "rapidocr-ppocrv4-en",
-                {
-                    "Global.use_cls": False,
-                    "Global.text_score": 0.35,
-                    "Det.engine_type": EngineType.ONNXRUNTIME,
-                    "Det.model_type": ModelType.MOBILE,
-                    "Det.ocr_version": OCRVersion.PPOCRV4,
-                    "Det.box_thresh": 0.42,
-                    "Det.unclip_ratio": 1.6,
-                    "Rec.engine_type": EngineType.ONNXRUNTIME,
-                    "Rec.lang_type": LangRec.EN,
-                    "Rec.model_type": ModelType.MOBILE,
-                    "Rec.ocr_version": OCRVersion.PPOCRV4,
-                    "EngineConfig.onnxruntime.intra_op_num_threads": 2,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                },
-            ),
-            (
-                "rapidocr-ppocrv3-latin",
-                {
-                    "Global.use_cls": False,
-                    "Global.text_score": 0.35,
-                    "Det.engine_type": EngineType.ONNXRUNTIME,
-                    "Det.model_type": ModelType.MOBILE,
-                    "Det.ocr_version": OCRVersion.PPOCRV4,
-                    "Rec.engine_type": EngineType.ONNXRUNTIME,
-                    "Rec.lang_type": LangRec.LATIN,
-                    "Rec.model_type": ModelType.MOBILE,
-                    "Rec.ocr_version": OCRVersion.PPOCRV3,
-                    "EngineConfig.onnxruntime.intra_op_num_threads": 2,
-                    "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-                },
-            ),
-            ("rapidocr-default", {"Global.use_cls": False}),
-        ]
+        v5 = getattr(OCRVersion, "PPOCRV5", None)
+        v4 = getattr(OCRVersion, "PPOCRV4", None)
+        lang_latin = getattr(LangRec, "LATIN", None)
+        lang_en = getattr(LangRec, "EN", None)
+
+        base_params = {
+            "Global.use_cls": False,
+            "Global.text_score": 0.35,
+            "Det.engine_type": EngineType.ONNXRUNTIME,
+            "Det.model_type": ModelType.MOBILE,
+            "Det.box_thresh": 0.42,
+            "Det.unclip_ratio": 1.6,
+            "Rec.engine_type": EngineType.ONNXRUNTIME,
+            "Rec.model_type": ModelType.MOBILE,
+            "EngineConfig.onnxruntime.intra_op_num_threads": 2,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        }
+        if v4 is not None:
+            base_params["Det.ocr_version"] = v4
+
+        attempts = []
+        if v5 is not None and lang_latin is not None:
+            attempts.append(
+                (
+                    "rapidocr-ppocrv5-latin",
+                    {**base_params, "Rec.lang_type": lang_latin, "Rec.ocr_version": v5},
+                )
+            )
+        if v4 is not None and lang_en is not None:
+            attempts.append(
+                (
+                    "rapidocr-ppocrv4-en",
+                    {**base_params, "Rec.lang_type": lang_en, "Rec.ocr_version": v4},
+                )
+            )
+        if v5 is not None and lang_en is not None:
+            attempts.append(
+                (
+                    "rapidocr-ppocrv5-en",
+                    {**base_params, "Rec.lang_type": lang_en, "Rec.ocr_version": v5},
+                )
+            )
+        if v4 is not None and lang_latin is not None:
+            attempts.append(
+                (
+                    "rapidocr-ppocrv4-latin",
+                    {**base_params, "Rec.lang_type": lang_latin, "Rec.ocr_version": v4},
+                )
+            )
+        attempts.append(("rapidocr-default", {"Global.use_cls": False}))
 
         last_err = None
         for label, params in attempts:
