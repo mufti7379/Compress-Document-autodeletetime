@@ -991,6 +991,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.strictEqual(parsedOcr.blocks[0].text, 'Indonesia Tahun 2023 Lembaran Negara');
     assert.strictEqual(parsedOcr.blocks[0].lineCount, 2, 'Paragraf 2 baris harus memiliki lineCount=2');
     assert.ok(parsedOcr.blocks[0].lineStepRatio > 0, 'Paragraf harus mencatat lineStepRatio asli');
+    assert.ok(parsedOcr.pageBodyFontH > 0 && parsedOcr.blocks[0].medianWordH > 0, 'Harus mengembalikan pageBodyFontH & medianWordH untuk normalisasi ukuran seragam');
     assert.strictEqual(parsedOcr.blocks[1].text, 'JAKSA AHLI');
     assert.strictEqual(parsedOcr.blocks[2].text, 'S-1 HUKUM');
     assert.ok(parsedOcr.blocks[0].x >= 0 && parsedOcr.blocks[0].x < 1 && parsedOcr.blocks[0].w > 0);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261215-3" />
+  <link rel="stylesheet" href="/editor.css?v=20261215-4" />
 </head>
 <body>
   <div class="ed-app">
@@ -59,11 +59,14 @@
       <!-- Group 2: Edit & Annotate -->
       <div class="ed-ribbon-group">
         <div class="ed-ribbon-btns">
-          <button type="button" class="ed-tool-btn active" data-ed-tool="edit-text" title="Klik langsung tulisan asli pada PDF untuk mengedit &amp; menggantinya">
+          <button type="button" class="ed-tool-btn active" data-ed-tool="edit-text" title="Klik langsung tulisan pada PDF untuk mengedit &amp; menggantinya">
             <span class="ed-ico">📝</span><span>Edit Teks</span>
           </button>
-          <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Pindai OCR halaman scan gambar agar seluruh tulisan bisa diklik &amp; diedit langsung" disabled>
-            <span class="ed-ico">🔎</span><span>OCR Teks</span>
+          <button id="edOcrPageBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi seluruh tulisan scan halaman ini menjadi teks editable seragam" disabled>
+            <span class="ed-ico">✨</span><span>Convert Hal.</span>
+          </button>
+          <button id="edOcrAllRibbonBtn" type="button" class="ed-tool-btn ed-tool-ocr" title="Konversi SEMUA halaman PDF scan sekaligus menjadi teks editable seragam" disabled>
+            <span class="ed-ico">📚</span><span>Convert All</span>
           </button>
           <button type="button" class="ed-tool-btn" data-ed-tool="text" title="Klik di mana saja pada halaman untuk menambah teks baru (T)">
             <span class="ed-ico">T</span><span>Type Text</span>
@@ -184,6 +187,7 @@
           <div class="ed-style-row">
             <button id="edUndoBtn" type="button" class="ed-mini-btn" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
             <button id="edRedoBtn" type="button" class="ed-mini-btn" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+            <button id="edApplyFontAllBtn" type="button" class="ed-mini-btn" title="Terapkan jenis font terpilih ke seluruh teks hasil convert di dokumen" disabled>🎨 Samakan Font</button>
             <button id="edDeleteObjBtn" type="button" class="ed-mini-btn ed-danger" title="Hapus elemen terpilih (Delete)" disabled>🗑 Hapus</button>
           </div>
         </div>
@@ -224,7 +228,7 @@
     <div id="edOcrBanner" class="ed-ocr-banner hidden">
       <div class="ed-ocr-banner-msg">
         <span>📷</span>
-        <span id="edOcrBannerText"><strong>Halaman PDF Scan Terdeteksi:</strong> Teks pada halaman ini masih berupa gambar sehingga belum bisa diklik langsung. Jalankan <strong>OCR Teks</strong> agar setiap baris &amp; kolom tabel bisa diklik dan diedit langsung!</span>
+        <span id="edOcrBannerText"><strong>PDF Scan Terdeteksi:</strong> Konversi langsung seluruh tulisan halaman (atau semua halaman) ke teks editable seragam agar hasil editan menyatu 100% tanpa belang font!</span>
       </div>
       <div class="ed-ocr-banner-actions">
         <select id="edOcrLangSelect" class="ed-mini-select" title="Bahasa OCR">
@@ -232,7 +236,8 @@
           <option value="ind">Indonesia</option>
           <option value="eng">English</option>
         </select>
-        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">🔎 Scan OCR Halaman Ini</button>
+        <button id="edOcrBannerBtn" type="button" class="ed-banner-cta ed-ocr-cta">✨ Convert Halaman Ini</button>
+        <button id="edOcrAllBtn" type="button" class="ed-banner-cta ed-ocr-cta-all">📚 Convert Semua Halaman</button>
       </div>
     </div>
 
@@ -371,6 +376,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-5"></script>
+  <script type="module" src="/editor.js?v=20261215-6"></script>
 </body>
 </html>

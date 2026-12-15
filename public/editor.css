@@ -433,9 +433,19 @@ body {
   padding: 5px 12px;
 }
 
-.ed-ocr-cta:disabled {
+.ed-ocr-cta:disabled,
+.ed-ocr-cta-all:disabled {
   opacity: 0.6;
   cursor: wait;
+}
+
+.ed-ocr-cta-all {
+  background: linear-gradient(135deg, #0f172a, #334155);
+  padding: 5px 12px;
+}
+
+.ed-ocr-cta-all:hover:not(:disabled) {
+  background: linear-gradient(135deg, #1e293b, #475569);
 }
 
 .ed-tool-btn.ed-tool-ocr.ocr-ready {
@@ -856,6 +866,11 @@ body {
   min-height: 14px;
   font-family: Helvetica, Arial, sans-serif;
   border-radius: 2px;
+}
+
+.ed-ann-text.is-converted:hover {
+  outline: 1.5px dashed rgba(79, 70, 229, 0.65);
+  outline-offset: 1px;
 }
 
 .ed-ann-text.is-paragraph {

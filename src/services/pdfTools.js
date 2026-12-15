@@ -1041,6 +1041,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       }
     }
     const segs = [];
+    const leftLabelRe = /^(Menimbang|Mengingat|Memperhatikan|MEMUTUSKAN|MENETAPKAN|Menetapkan|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH|:|\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)])$/i;
 
     for (const w of words) {
       const cur = segs[segs.length - 1];
@@ -1059,8 +1060,16 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       const avgH =
         cur.heights.reduce((s, v) => s + v, 0) / Math.max(1, cur.heights.length);
       const gap = w.left - cur.right;
-      // Keep justified paragraph lines intact (1.0x–2.5x gaps), while still splitting wide table columns
-      const maxInlineGap = Math.max(24, avgH * 2.65);
+      const curText = cur.words.map((x) => x.text).join(' ').trim();
+      const curIsLeftLabel = cur.words.length <= 2 && leftLabelRe.test(curText);
+      const nextIsColonOrMarker = /^(:|\d{1,3}[.)]|[a-z][.)])$/i.test(w.text);
+
+      // Separate short left-column labels ("Menimbang", ":", "a.", "1.") cleanly,
+      // while keeping strongly justified paragraph lines ("bahwa   untuk   mencapai...") intact!
+      const maxInlineGap =
+        curIsLeftLabel || nextIsColonOrMarker
+          ? Math.max(14, avgH * 1.15)
+          : Math.max(46, avgH * 4.2);
 
       if (gap <= maxInlineGap) {
         cur.words.push(w);
@@ -1211,10 +1220,14 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     }
   }
 
+  const allLineFontHs = [];
   const blocks = paragraphs.map((p) => {
     const lineCount = p._lines.length;
     const sortedFontH = p._lines.map((l) => l.fontH).sort((a, b) => a - b);
     const medFontH = sortedFontH[Math.floor(sortedFontH.length / 2)] || p.fontH;
+    const sortedWordH = p._lines.map((l) => l._medianH / pageH).sort((a, b) => a - b);
+    const medWordH = sortedWordH[Math.floor(sortedWordH.length / 2)] || medFontH;
+    allLineFontHs.push(medWordH);
 
     // Measure average vertical line-to-line step so edited paragraphs preserve exact original line spacing!
     let lineStepRatio = null;
@@ -1234,7 +1247,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       const nonLastRights = p._lines.slice(0, -1).map((l) => l.x + l.w);
       const maxR = Math.max(...nonLastRights);
       const minR = Math.min(...nonLastRights);
-      if (p.w >= 0.32 && maxR - minR <= 0.025) {
+      if (p.w >= 0.32 && maxR - minR <= 0.03) {
         align = 'justify';
       }
     }
@@ -1254,6 +1267,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       w: p.w,
       h: p.h,
       fontH: medFontH,
+      medianWordH: Number(medWordH.toFixed(5)),
       lineCount,
       lineStepRatio,
       align,
@@ -1262,6 +1276,12 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       conf: Math.round(p._lines.reduce((s, l) => s + l.conf, 0) / lineCount),
     };
   });
+
+  allLineFontHs.sort((a, b) => a - b);
+  const pageBodyFontH =
+    allLineFontHs.length > 0
+      ? Number(allLineFontHs[Math.floor(allLineFontHs.length / 2)].toFixed(5))
+      : 0.014;
 
   const fullText = blocks.map((b) => b.text).join('\n');
 
@@ -1280,6 +1300,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   return {
     width: pageW,
     height: pageH,
+    pageBodyFontH,
     blocks,
     sampleWords,
     fullText,
@@ -1326,6 +1347,7 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
     return {
       width: parsed.width,
       height: parsed.height,
+      pageBodyFontH: parsed.pageBodyFontH,
       lang,
       blocks: parsed.blocks,
       sampleWords: parsed.sampleWords,

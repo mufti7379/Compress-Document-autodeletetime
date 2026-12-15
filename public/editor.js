@@ -184,11 +184,14 @@ function rgbToHex(r, g, b) {
  * to preserve original paper background, ink color, boldness, tight ink bounds,
  * and Serif vs Sans-Serif visual characteristics.
  */
-function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
+  // Sample pixels from either a custom offscreen high-DPI canvas OR the active displayed PDF canvas
+function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
   const fallback = {
     bgColor: '#ffffff',
-    inkColor: '#18181b',
+    inkColor: '#141414',
     isBold: false,
+    strokeRatio: 0.11,
+    inkDensity: 0.22,
     serifRatio: 1.0,
     charAspect: 0.52,
     tightTopPx: null,
@@ -197,10 +200,11 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
     tightRightPx: null,
     valid: false,
   };
-  if (!els.pdfCanvas || !els.pdfCanvas.width || !els.pdfCanvas.height) return fallback;
+  const srcCanvas = targetCanvas || els.pdfCanvas;
+  if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return fallback;
 
-  const cw = els.pdfCanvas.width;
-  const ch = els.pdfCanvas.height;
+  const cw = srcCanvas.width;
+  const ch = srcCanvas.height;
   const x0 = Math.max(0, Math.floor(nx * cw) - 2);
   const y0 = Math.max(0, Math.floor(ny * ch) - 2);
   const x1 = Math.min(cw, Math.ceil((nx + nw) * cw) + 2);
@@ -211,7 +215,7 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
 
   let imgData;
   try {
-    const ctx = els.pdfCanvas.getContext('2d', { willReadFrequently: true });
+    const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
     imgData = ctx.getImageData(x0, y0, w, h).data;
   } catch {
     return fallback;
@@ -330,14 +334,17 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
 
   const inkDensity = totalInkPx / Math.max(1, tightW * tightH);
   const strokeRatio = avgMidStroke / Math.max(6, tightH);
-  const isBold = strokeRatio > 0.165 || (inkDensity > 0.34 && strokeRatio > 0.13);
+  // Strict bold threshold so normal slightly-blurred scanned print text is NEVER falsely bolded
+  const isBold = strokeRatio > 0.215 && inkDensity > 0.38;
 
   const nonSpaceChars = Math.max(1, String(text || '').replace(/\s+/g, '').length);
   const charAspect = (tightW / nonSpaceChars) / Math.max(6, tightH);
 
   // Convert tight bounds back to display CSS pixels (pageWidthPx / pageHeightPx)
-  const scaleXDisp = state.pageWidthPx / Math.max(1, cw);
-  const scaleYDisp = state.pageHeightPx / Math.max(1, ch);
+  const dispW = state.pageWidthPx || cw;
+  const dispH = state.pageHeightPx || ch;
+  const scaleXDisp = dispW / Math.max(1, cw);
+  const scaleYDisp = dispH / Math.max(1, ch);
 
   let finalInkColor = '#141414';
   if (inkColorCnt > 0) {
@@ -354,6 +361,8 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
     bgColor: finalBgColor,
     inkColor: finalInkColor,
     isBold,
+    strokeRatio,
+    inkDensity,
     serifRatio,
     charAspect,
     tightTopPx: (y0 + tightTop) * scaleYDisp,
@@ -442,10 +451,11 @@ function buildNormalizedInkMaskFromRgba(data, w, h, gridW = 48, gridH = 20) {
   return { vec, aspect: tightW / tightH, footMidRatio };
 }
 
-function extractScanWordMask(word) {
-  if (!els.pdfCanvas || !els.pdfCanvas.width || !els.pdfCanvas.height) return null;
-  const cw = els.pdfCanvas.width;
-  const ch = els.pdfCanvas.height;
+function extractScanWordMask(word, targetCanvas = null) {
+  const srcCanvas = targetCanvas || els.pdfCanvas;
+  if (!srcCanvas || !srcCanvas.width || !srcCanvas.height) return null;
+  const cw = srcCanvas.width;
+  const ch = srcCanvas.height;
   const x0 = Math.max(0, Math.floor(clamp01(word.x) * cw) - 2);
   const y0 = Math.max(0, Math.floor(clamp01(word.y) * ch) - 2);
   const x1 = Math.min(cw, Math.ceil((clamp01(word.x) + Number(word.w || 0)) * cw) + 2);
@@ -454,7 +464,7 @@ function extractScanWordMask(word) {
   const h = y1 - y0;
   if (w < 10 || h < 6) return null;
   try {
-    const ctx = els.pdfCanvas.getContext('2d', { willReadFrequently: true });
+    const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
     const img = ctx.getImageData(x0, y0, w, h);
     return buildNormalizedInkMaskFromRgba(img.data, w, h);
   } catch {
@@ -508,7 +518,7 @@ function compareInkMasks(scanMask, candMask, wordText = '') {
  * in candidate fonts (Bookman Old Style, Times New Roman, Arial/Helvetica, Libre Baskerville, Courier)
  * and computing 2D pixel + aspect similarity directly against the scanned page canvas!
  */
-async function detectPageDominantFont(blocks, sampleWords = []) {
+async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = null) {
   // Ensure Bookman Old Style & Libre Baskerville web fonts are loaded BEFORE comparing pixels!
   await Promise.allSettled([
     ensureGoogleFontLoaded('Bookman Old Style'),
@@ -535,7 +545,7 @@ async function detectPageDominantFont(blocks, sampleWords = []) {
 
   const scanMasks = [];
   for (const w of wordsToTest) {
-    const mask = extractScanWordMask(w);
+    const mask = extractScanWordMask(w, targetCanvas);
     if (mask) scanMasks.push({ text: w.text, mask });
   }
 
@@ -888,11 +898,13 @@ const state = {
   history: [],
   historyPos: -1,
 
-  // Find across pages & Live OCR boxes cache
+  // Find across pages & Full-Page Editable Text Conversion state
   pageTextCache: new Map(),
-  ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH }]
+  ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH, ... }]
   ocrSampleWordsCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h }]
   pageFontCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> detected dominant font family
+  documentFont: null, // Locked uniform font across all converted pages of this PDF
+  convertedPages: new Set(), // pageId set for pages fully converted to uniform editable vector text
   ocrBusy: false,
   findMatches: [], // [{ pageIdx, count }]
   findCursor: 0,
@@ -918,10 +930,13 @@ const els = {
   freeBanner: document.getElementById('edFreeBanner'),
   bannerUpgradeBtn: document.getElementById('edBannerUpgradeBtn'),
   ocrPageBtn: document.getElementById('edOcrPageBtn'),
+  ocrAllRibbonBtn: document.getElementById('edOcrAllRibbonBtn'),
   ocrBanner: document.getElementById('edOcrBanner'),
   ocrBannerText: document.getElementById('edOcrBannerText'),
   ocrLangSelect: document.getElementById('edOcrLangSelect'),
   ocrBannerBtn: document.getElementById('edOcrBannerBtn'),
+  ocrAllBtn: document.getElementById('edOcrAllBtn'),
+  applyFontAllBtn: document.getElementById('edApplyFontAllBtn'),
 
   toolBtns: document.querySelectorAll('[data-ed-tool]'),
   quickSignBtn: document.getElementById('edQuickSignBtn'),
@@ -1087,10 +1102,17 @@ function syncUiState() {
   if (els.ocrPageBtn) {
     els.ocrPageBtn.disabled = !hasDoc || state.ocrBusy;
     const curSpec = hasDoc ? state.pages[state.currentPageIdx] : null;
-    const curOcrKey = curSpec ? `${curSpec.sourcePage}:${curSpec.extraRotate || 0}` : '';
-    const hasOcrHere = Boolean(curOcrKey && state.ocrBoxesCache.has(curOcrKey));
-    els.ocrPageBtn.classList.toggle('ocr-ready', hasOcrHere && !state.ocrBusy);
+    const hasConvertedHere = Boolean(curSpec && state.convertedPages.has(curSpec.id));
+    els.ocrPageBtn.classList.toggle('ocr-ready', hasConvertedHere && !state.ocrBusy);
     els.ocrPageBtn.classList.toggle('ocr-busy', state.ocrBusy);
+  }
+  if (els.ocrAllRibbonBtn) {
+    els.ocrAllRibbonBtn.disabled = !hasDoc || state.ocrBusy;
+    els.ocrAllRibbonBtn.classList.toggle('ocr-busy', state.ocrBusy);
+  }
+  if (els.applyFontAllBtn) {
+    const hasAnyText = state.annotations.some((a) => a.type === 'text');
+    els.applyFontAllBtn.disabled = !hasDoc || !hasAnyText;
   }
   els.rotatePageBtn.disabled = !hasDoc;
   els.deletePageBtn.disabled = !hasDoc || state.pages.length <= 1;
@@ -1181,6 +1203,8 @@ async function openPdfFile(file) {
     state.ocrBoxesCache.clear();
     state.ocrSampleWordsCache.clear();
     state.pageFontCache.clear();
+    state.documentFont = null;
+    state.convertedPages.clear();
     state.findMatches = [];
     if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
     state.history = [cloneSnapshot()];
@@ -1253,6 +1277,24 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
   const pageSpec = state.pages[state.currentPageIdx];
   const ocrKey = pageSpec ? `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}` : '';
   const cachedOcrBlocks = ocrKey ? state.ocrBoxesCache.get(ocrKey) : null;
+
+  // If this page was already fully converted into uniform editable vector text annotations,
+  // hide OCR banner and skip redundant hitboxes (every text block is already directly clickable!)
+  if (pageSpec && state.convertedPages.has(pageSpec.id)) {
+    if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
+    els.pdfTextLayer.onclick = (e) => {
+      if (state.activeTool !== 'edit-text' || e.target !== els.pdfTextLayer) return;
+      if (state.editingAnnId) {
+        commitActiveTextEditor();
+        return;
+      }
+      const rect = els.pdfTextLayer.getBoundingClientRect();
+      const nx = clamp01((e.clientX - rect.left) / rect.width);
+      const ny = clamp01((e.clientY - rect.top) / rect.height);
+      createAndEditNewText(nx, ny);
+    };
+    return;
+  }
 
   try {
     const pageW = Math.max(1, viewport.width);
@@ -1464,10 +1506,151 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
 }
 
 /**
- * Live Single-Page OCR: renders the active scanned PDF page at crisp ~180–200 DPI,
- * sends it to /api/pdf/ocr-page-boxes (Tesseract TSV), and turns every line & table cell
- * into directly clickable, editable text boxes!
+ * Convert a single PDF page spec into a UNIFORM editable vector text layer:
+ * - Renders page at crisp ~180–200 DPI offscreen
+ * - Runs server Tesseract OCR (paragraphs + table-column-safe blocks + sampleWords)
+ * - Visually identifies ONE consistent font family for the entire document (locked in state.documentFont)
+ * - Normalizes body font sizes to ONE clean uniform size (prevents giant/mismatched paragraphs!)
+ * - Replaces all scanned text blocks on the page with crisp uniform editable text annotations
+ *   while leaving logos, seals, signatures, and table borders intact underneath!
  */
+async function convertSinglePageSpecToEditable(pageSpec) {
+  const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
+  const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
+  const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
+  const ocrScale = Math.min(2.4, Math.max(1.75, 1650 / Math.max(1, baseVp.width)));
+  const ocrVp = pdfPage.getViewport({ scale: ocrScale, rotation: totalRot });
+
+  const offCanvas = document.createElement('canvas');
+  offCanvas.width = Math.round(ocrVp.width);
+  offCanvas.height = Math.round(ocrVp.height);
+  const offCtx = offCanvas.getContext('2d');
+  offCtx.fillStyle = '#ffffff';
+  offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+  await pdfPage.render({ canvasContext: offCtx, viewport: ocrVp }).promise;
+
+  const pngBlob = await new Promise((resolve, reject) => {
+    offCanvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Gagal membuat gambar halaman untuk OCR.'));
+    }, 'image/png');
+  });
+
+  const fd = new FormData();
+  fd.append('image', pngBlob, `page-${pageSpec.sourcePage}.png`);
+  fd.append('lang', els.ocrLangSelect ? els.ocrLangSelect.value : 'ind+eng');
+
+  const res = await fetch('/api/pdf/ocr-page-boxes', { method: 'POST', body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `OCR halaman gagal (HTTP ${res.status}).`);
+  }
+
+  const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+  const sampleWords = Array.isArray(data.sampleWords) ? data.sampleWords : [];
+  const ocrKey = `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}`;
+  if (blocks.length === 0) {
+    return { count: 0, font: state.documentFont || 'Bookman Old Style' };
+  }
+
+  state.ocrBoxesCache.set(ocrKey, blocks);
+  state.ocrSampleWordsCache.set(ocrKey, sampleWords);
+  if (data.fullText) {
+    state.pageTextCache.set(pageSpec.id, data.fullText);
+  }
+
+  // Lock ONE consistent font family across ALL converted pages of the document!
+  let docFont = state.documentFont;
+  if (!docFont) {
+    docFont = await detectPageDominantFont(blocks, sampleWords, offCanvas);
+    state.documentFont = docFont;
+  }
+  state.pageFontCache.set(ocrKey, docFont);
+  await ensureGoogleFontLoaded(docFont);
+
+  // Sync ribbon font selector to the locked document font
+  state.fontFamily = docFont;
+  if (els.fontFamilySelect) {
+    const hasOpt = Array.from(els.fontFamilySelect.options).some(
+      (o) => o.value.toLowerCase() === String(docFont).toLowerCase()
+    );
+    if (!hasOpt) addCustomFontOption(docFont);
+    els.fontFamilySelect.value = docFont;
+  }
+
+  // Compute ONE unified body em-size from pure word heights (immune to multi-line inflation!)
+  const pageBodyWordH = Number(data.pageBodyFontH) || 0.013;
+  const unifiedBodyFontRatio = Math.max(0.01, Math.min(0.025, pageBodyWordH / 0.72));
+
+  // Remove any previous auto-converted text annotations on this page (keep user manual drawings/signatures)
+  state.annotations = state.annotations.filter(
+    (a) => !(a.pageId === pageSpec.id && a.origin === 'ocr-converted')
+  );
+
+  for (const b of blocks) {
+    const nx = clamp01(b.x);
+    const ny = clamp01(b.y);
+    const nw = Math.min(1 - nx, Math.max(0.015, Number(b.w) || 0.04));
+    const nh = Math.min(1 - ny, Math.max(0.012, Number(b.h) || 0.018));
+    const isParagraph = (Number(b.lineCount) || 1) >= 2;
+    const blkWordH = Number(b.medianWordH || b.fontH || pageBodyWordH);
+    const relToBody = blkWordH / Math.max(0.005, pageBodyWordH);
+
+    // Snap all normal body text within ±22% of median to the EXACT SAME uniform body size!
+    let fontSizeRatio;
+    if (relToBody >= 0.78 && relToBody <= 1.22) {
+      fontSizeRatio = unifiedBodyFontRatio;
+    } else {
+      fontSizeRatio = Math.max(0.0085, Math.min(0.044, (blkWordH / 0.72)));
+    }
+
+    // Sample only line 1 on offCanvas for crisp ink color, paper bg, and strict bold check
+    const sampleH = isParagraph
+      ? Math.min(nh, Math.max(0.012, Number(b.firstLineH) || blkWordH * 1.45))
+      : nh;
+    const sample = analyzeCanvasBoxStyle(
+      nx,
+      ny,
+      nw,
+      sampleH,
+      b.firstLineText || b.text,
+      offCanvas
+    );
+
+    const lineHeightRatio =
+      isParagraph && Number(b.lineStepRatio) > 0
+        ? Math.max(fontSizeRatio * 1.12, Math.min(fontSizeRatio * 2.0, Number(b.lineStepRatio)))
+        : null;
+
+    const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
+    const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
+
+    state.annotations.push({
+      id: genId(),
+      pageId: pageSpec.id,
+      origin: 'ocr-converted',
+      type: 'text',
+      x: nx,
+      y: ny,
+      bgW: nw,
+      bgH: Math.max(nh, fontSizeRatio * 1.18),
+      text: b.text,
+      fontFamily: docFont,
+      fontSizeRatio,
+      color: sample.valid ? sample.inkColor : '#141414',
+      bold: Boolean(isBold),
+      italic: false,
+      bgColor: sample.valid ? sample.bgColor : '#ffffff',
+      align: b.align || 'left',
+      isParagraph,
+      lineHeightRatio,
+    });
+  }
+
+  state.convertedPages.add(pageSpec.id);
+  return { count: blocks.length, font: docFont };
+}
+
 async function runOcrOnCurrentPage() {
   if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
   const pageSpec = state.pages[state.currentPageIdx];
@@ -1480,89 +1663,118 @@ async function runOcrOnCurrentPage() {
   const origBannerBtnText = els.ocrBannerBtn ? els.ocrBannerBtn.textContent : '';
   if (els.ocrBannerBtn) {
     els.ocrBannerBtn.disabled = true;
-    els.ocrBannerBtn.textContent = '⏳ Memindai teks scan (OCR)...';
+    els.ocrBannerBtn.textContent = '⏳ Mengonversi halaman...';
   }
-  showToast(`Memindai OCR halaman ${state.currentPageIdx + 1}... mohon tunggu 2–5 detik.`);
+  if (els.ocrAllBtn) els.ocrAllBtn.disabled = true;
+  showToast(`Mengonversi seluruh tulisan halaman ${state.currentPageIdx + 1} ke teks seragam...`);
 
   try {
-    const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
-    const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
-    const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
-    const ocrScale = Math.min(2.4, Math.max(1.75, 1650 / Math.max(1, baseVp.width)));
-    const ocrVp = pdfPage.getViewport({ scale: ocrScale, rotation: totalRot });
-
-    const offCanvas = document.createElement('canvas');
-    offCanvas.width = Math.round(ocrVp.width);
-    offCanvas.height = Math.round(ocrVp.height);
-    const offCtx = offCanvas.getContext('2d');
-    offCtx.fillStyle = '#ffffff';
-    offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
-    await pdfPage.render({ canvasContext: offCtx, viewport: ocrVp }).promise;
-
-    const pngBlob = await new Promise((resolve, reject) => {
-      offCanvas.toBlob((blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error('Gagal membuat gambar halaman untuk OCR.'));
-      }, 'image/png');
-    });
-
-    const fd = new FormData();
-    fd.append('image', pngBlob, `page-${pageSpec.sourcePage}.png`);
-    fd.append('lang', els.ocrLangSelect ? els.ocrLangSelect.value : 'ind+eng');
-
-    const res = await fetch('/api/pdf/ocr-page-boxes', { method: 'POST', body: fd });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `OCR halaman gagal (HTTP ${res.status}).`);
-    }
-
-    const blocks = Array.isArray(data.blocks) ? data.blocks : [];
-    const ocrKey = `${pageSpec.sourcePage}:${pageSpec.extraRotate || 0}`;
-    if (blocks.length === 0) {
-      showToast('Tidak ada teks yang terbaca pada halaman ini. Coba ganti bahasa OCR atau gunakan alat Erase + Type Text.', 'error');
+    const result = await convertSinglePageSpecToEditable(pageSpec);
+    if (result.count === 0) {
+      showToast('Tidak ada teks yang terbaca pada halaman ini. Coba ganti bahasa OCR.', 'error');
       return;
     }
 
-    state.ocrBoxesCache.set(ocrKey, blocks);
-    const sampleWords = Array.isArray(data.sampleWords) ? data.sampleWords : [];
-    state.ocrSampleWordsCache.set(ocrKey, sampleWords);
-    const detectedFont = await detectPageDominantFont(blocks, sampleWords);
-    state.pageFontCache.set(ocrKey, detectedFont);
-    await ensureGoogleFontLoaded(detectedFont);
-    // Sync ribbon font selector immediately so user sees the auto-detected font!
-    state.fontFamily = detectedFont;
-    if (els.fontFamilySelect) {
-      const hasOpt = Array.from(els.fontFamilySelect.options).some(
-        (o) => o.value.toLowerCase() === String(detectedFont).toLowerCase()
-      );
-      if (!hasOpt) addCustomFontOption(detectedFont);
-      els.fontFamilySelect.value = detectedFont;
-    }
-    if (data.fullText) {
-      state.pageTextCache.set(pageSpec.id, data.fullText);
-    }
-
+    pushHistory();
     setActiveTool('edit-text');
+    await renderThumbnails();
     await renderActivePage();
     const fontLabel =
-      detectedFont === 'times'
+      result.font === 'times'
         ? 'Times New Roman'
-        : detectedFont === 'helvetica'
+        : result.font === 'helvetica'
         ? 'Helvetica / Arial'
-        : detectedFont;
+        : result.font;
     showToast(
-      `OCR selesai! ${blocks.length} baris teks terdeteksi (Font otomatis: ${fontLabel}).`,
+      `Halaman ${state.currentPageIdx + 1} dikonversi penuh! ${result.count} blok teks seragam (${fontLabel}) — klik teks mana saja untuk mengedit kata.`,
       'success'
     );
   } catch (err) {
-    showToast(err.message || 'Gagal menjalankan OCR pada halaman ini.', 'error');
+    showToast(err.message || 'Gagal mengonversi halaman ke teks editable.', 'error');
   } finally {
     state.ocrBusy = false;
     if (els.ocrBannerBtn) {
       els.ocrBannerBtn.disabled = false;
-      els.ocrBannerBtn.textContent = origBannerBtnText || '🔎 Scan OCR Halaman Ini';
+      els.ocrBannerBtn.textContent = origBannerBtnText || '✨ Convert Halaman Ini';
+    }
+    if (els.ocrAllBtn) els.ocrAllBtn.disabled = false;
+    syncUiState();
+  }
+}
+
+async function runOcrOnAllPages() {
+  if (!state.pdfDoc || state.pages.length === 0 || state.ocrBusy) return;
+  commitActiveTextEditor();
+  state.ocrBusy = true;
+  syncUiState();
+
+  const origAllText = els.ocrAllBtn ? els.ocrAllBtn.textContent : '';
+  if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = true;
+  if (els.ocrAllBtn) {
+    els.ocrAllBtn.disabled = true;
+    els.ocrAllBtn.textContent = `⏳ 0/${state.pages.length} hal...`;
+  }
+
+  let convertedCount = 0;
+  let totalBlocks = 0;
+  try {
+    for (let i = 0; i < state.pages.length; i += 1) {
+      const spec = state.pages[i];
+      if (els.ocrAllBtn) els.ocrAllBtn.textContent = `⏳ Hal. ${i + 1}/${state.pages.length}...`;
+      showToast(`Mengonversi halaman ${i + 1} dari ${state.pages.length} ke teks editable seragam...`);
+      const res = await convertSinglePageSpecToEditable(spec);
+      if (res.count > 0) {
+        convertedCount += 1;
+        totalBlocks += res.count;
+      }
+      // Refresh active canvas immediately after active page is converted so user sees instant feedback
+      if (i === state.currentPageIdx) {
+        await renderActivePage();
+      }
+    }
+
+    pushHistory();
+    setActiveTool('edit-text');
+    await renderThumbnails();
+    await renderActivePage();
+    const fontLabel =
+      state.documentFont === 'times'
+        ? 'Times New Roman'
+        : state.documentFont === 'helvetica'
+        ? 'Helvetica / Arial'
+        : state.documentFont || 'Bookman Old Style';
+    showToast(
+      `Selesai! ${convertedCount}/${state.pages.length} halaman (${totalBlocks} blok) dikonversi seragam (${fontLabel}). Edit kata mana saja lalu Simpan PDF!`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Proses konversi semua halaman terhenti.', 'error');
+  } finally {
+    state.ocrBusy = false;
+    if (els.ocrBannerBtn) els.ocrBannerBtn.disabled = false;
+    if (els.ocrAllBtn) {
+      els.ocrAllBtn.disabled = false;
+      els.ocrAllBtn.textContent = origAllText || '📚 Convert Semua Halaman';
     }
     syncUiState();
+  }
+}
+
+async function applyCurrentFontToAllText() {
+  const chosen = state.fontFamily || 'Bookman Old Style';
+  await ensureGoogleFontLoaded(chosen);
+  let changed = 0;
+  for (const ann of state.annotations) {
+    if (ann.type === 'text') {
+      ann.fontFamily = chosen;
+      changed += 1;
+    }
+  }
+  state.documentFont = chosen;
+  if (changed > 0) {
+    pushHistory();
+    renderAnnotations();
+    showToast(`Font "${chosen}" diterapkan ke seluruh ${changed} blok teks di dokumen!`, 'success');
   }
 }
 
@@ -1758,6 +1970,7 @@ function renderAnnotations() {
         continue; // Rendered by the rock-solid floating textarea editor instead
       }
       el.classList.add('ed-ann-text');
+      if (ann.origin === 'ocr-converted') el.classList.add('is-converted');
       if (ann.isParagraph) el.classList.add('is-paragraph');
       const pxSize = Math.max(8, (ann.fontSizeRatio || 0.017) * state.pageHeightPx);
       el.style.fontFamily = getFontCss(ann.fontFamily);
@@ -2908,6 +3121,15 @@ if (els.ocrPageBtn) {
 if (els.ocrBannerBtn) {
   els.ocrBannerBtn.addEventListener('click', runOcrOnCurrentPage);
 }
+if (els.ocrAllBtn) {
+  els.ocrAllBtn.addEventListener('click', runOcrOnAllPages);
+}
+if (els.ocrAllRibbonBtn) {
+  els.ocrAllRibbonBtn.addEventListener('click', runOcrOnAllPages);
+}
+if (els.applyFontAllBtn) {
+  els.applyFontAllBtn.addEventListener('click', applyCurrentFontToAllText);
+}
 els.quickSignBtn.addEventListener('click', () => {
   if (!state.pdfDoc) { showToast('Buka dokumen PDF terlebih dahulu.', 'error'); return; }
   els.signModal.classList.remove('hidden');
@@ -2923,26 +3145,30 @@ document.querySelectorAll('[data-close-ed-modal]').forEach((btn) => {
   });
 });
 
-// Style bar updates
-function applyStyleToSelected() {
+// Style bar updates (only mutate the specific property changed so fontSizeRatio is never clobbered!)
+function applyStyleToSelected(changedProp = 'all') {
   if (!state.selectedId) return;
   const ann = state.annotations.find((a) => a.id === state.selectedId);
   if (!ann) return;
-  if (ann.type !== 'image' && ann.type !== 'signature') {
+  if ((changedProp === 'all' || changedProp === 'color') && ann.type !== 'image' && ann.type !== 'signature') {
     ann.color = state.color;
   }
   if (ann.type === 'text') {
-    ann.fontFamily = state.fontFamily;
-    ann.fontSizeRatio = (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx);
-    ann.bold = state.bold;
-    ann.italic = state.italic;
-    ann.bgColor = state.textBgWhite ? '#ffffff' : 'transparent';
+    if (changedProp === 'all' || changedProp === 'fontFamily') ann.fontFamily = state.fontFamily;
+    if (changedProp === 'all' || changedProp === 'fontSize') {
+      ann.fontSizeRatio = (state.fontSize * state.zoom) / Math.max(100, state.pageHeightPx);
+    }
+    if (changedProp === 'all' || changedProp === 'bold') ann.bold = state.bold;
+    if (changedProp === 'all' || changedProp === 'italic') ann.italic = state.italic;
+    if (changedProp === 'all' || changedProp === 'bgColor') {
+      ann.bgColor = state.textBgWhite ? '#ffffff' : 'transparent';
+    }
   }
   pushHistory();
   renderAnnotations();
 }
 
-els.colorInput.addEventListener('input', () => { state.color = els.colorInput.value; applyStyleToSelected(); });
+els.colorInput.addEventListener('input', () => { state.color = els.colorInput.value; applyStyleToSelected('color'); });
 if (els.fontFamilySelect) {
   els.fontFamilySelect.addEventListener('change', async () => {
     let chosen = els.fontFamilySelect.value;
@@ -2958,13 +3184,13 @@ if (els.fontFamilySelect) {
       await ensureGoogleFontLoaded(chosen);
     }
     state.fontFamily = chosen;
-    applyStyleToSelected();
+    applyStyleToSelected('fontFamily');
   });
 }
-els.fontSizeSelect.addEventListener('change', () => { state.fontSize = Number(els.fontSizeSelect.value); applyStyleToSelected(); });
-els.boldBtn.addEventListener('click', () => { state.bold = !state.bold; els.boldBtn.classList.toggle('active', state.bold); applyStyleToSelected(); });
-els.italicBtn.addEventListener('click', () => { state.italic = !state.italic; els.italicBtn.classList.toggle('active', state.italic); applyStyleToSelected(); });
-els.textBgBtn.addEventListener('click', () => { state.textBgWhite = !state.textBgWhite; els.textBgBtn.classList.toggle('active', state.textBgWhite); applyStyleToSelected(); });
+els.fontSizeSelect.addEventListener('change', () => { state.fontSize = Number(els.fontSizeSelect.value); applyStyleToSelected('fontSize'); });
+els.boldBtn.addEventListener('click', () => { state.bold = !state.bold; els.boldBtn.classList.toggle('active', state.bold); applyStyleToSelected('bold'); });
+els.italicBtn.addEventListener('click', () => { state.italic = !state.italic; els.italicBtn.classList.toggle('active', state.italic); applyStyleToSelected('italic'); });
+els.textBgBtn.addEventListener('click', () => { state.textBgWhite = !state.textBgWhite; els.textBgBtn.classList.toggle('active', state.textBgWhite); applyStyleToSelected('bgColor'); });
 
 els.undoBtn.addEventListener('click', () => restoreHistory(state.historyPos - 1));
 els.redoBtn.addEventListener('click', () => restoreHistory(state.historyPos + 1));
