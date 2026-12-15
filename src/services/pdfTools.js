@@ -2045,7 +2045,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
         if (hasHorizontalBorderBetween(lastLn._bottomY, ln._sortY, midX, hLines)) continue;
 
         const hRatio = Math.min(lastLn._medianH, ln._medianH) / Math.max(lastLn._medianH, ln._medianH, 1);
-        if (hRatio < 0.78) continue;
+        if (hRatio < 0.68) continue;
 
         if (cand._allCentered && lnCentered && gapY <= refH * 1.15) {
           bestPar = cand;
@@ -2442,6 +2442,71 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
   const annotations = Array.isArray(payload.annotations) ? payload.annotations : [];
   const imageCache = new Map();
   let appliedCount = 0;
+
+  // PASS 1: Draw all pinned original-text erasers (ann.origBox) FIRST so moving/editing text
+  // cleanly erases the original PDF text at its exact original spot without ever stamping
+  // an opaque white box on top of neighboring paragraphs!
+  for (const ann of annotations) {
+    if (!ann || ann.type !== 'text' || !ann.origBox) continue;
+    const ob = ann.origBox;
+    if (!ob.bgColor || ob.bgColor === 'transparent') continue;
+    const pageIdx = Number.isInteger(ann.pageIndex)
+      ? ann.pageIndex
+      : builtPages.findIndex((p) => p.sourcePage === Number(ann.sourcePage || 1));
+    if (pageIdx < 0 || pageIdx >= builtPages.length) continue;
+
+    const { page, rotation } = builtPages[pageIdx];
+    const { width: pageW, height: pageH } = page.getSize();
+    const rot = rotation;
+    const dispW = rot === 90 || rot === 270 ? pageH : pageW;
+    const dispH = rot === 90 || rot === 270 ? pageW : pageH;
+    const mapPtPass1 = (nx, ny) => {
+      const cx = clamp01(nx);
+      const cy = clamp01(ny);
+      if (rot === 90) return { x: cy * pageW, y: cx * pageH };
+      if (rot === 180) return { x: (1 - cx) * pageW, y: cy * pageH };
+      if (rot === 270) return { x: (1 - cy) * pageW, y: (1 - cx) * pageH };
+      return { x: cx * pageW, y: (1 - cy) * pageH };
+    };
+    const bgPad = ann.inTable ? 0 : 0.0008;
+    const bx = Math.max(0, clamp01(ob.x) - bgPad);
+    const by = Math.max(0, clamp01(ob.y) - bgPad);
+    const bw = Math.min(1 - bx, Math.max(0.005, Number(ob.w) || 0.02) + bgPad * 2);
+    const bh = Math.min(1 - by, Math.max(0.005, Number(ob.h) || 0.014) + bgPad * 2);
+    const obDeg = Math.max(-180, Math.min(180, Number(ob.rotate) || 0));
+    const fillRgb = parseHexColorRgb(ob.bgColor, [1, 1, 1]);
+
+    if (obDeg) {
+      const cX = (bx + bw / 2) * dispW;
+      const cY = (by + bh / 2) * dispH;
+      const rad = (obDeg * Math.PI) / 180;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      const dx = bx * dispW - cX;
+      const dy = (by + bh) * dispH - cY;
+      const blPt = mapPtPass1((cX + dx * cosA - dy * sinA) / Math.max(1, dispW), (cY + dx * sinA + dy * cosA) / Math.max(1, dispH));
+      page.drawRectangle({
+        x: blPt.x,
+        y: blPt.y,
+        width: Math.max(1, bw * dispW),
+        height: Math.max(1, bh * dispH),
+        color: fillRgb,
+        opacity: 1,
+        rotate: degrees(rot - obDeg),
+      });
+    } else {
+      const p1 = mapPtPass1(bx, by);
+      const p2 = mapPtPass1(bx + bw, by + bh);
+      page.drawRectangle({
+        x: Math.min(p1.x, p2.x),
+        y: Math.min(p1.y, p2.y),
+        width: Math.max(1, Math.abs(p2.x - p1.x)),
+        height: Math.max(1, Math.abs(p2.y - p1.y)),
+        color: fillRgb,
+        opacity: 1,
+      });
+    }
+  }
 
   for (const ann of annotations) {
     if (!ann || typeof ann !== 'object') continue;

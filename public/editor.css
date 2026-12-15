@@ -910,6 +910,12 @@ body {
   cursor: text;
 }
 
+.ed-orig-eraser {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1;
+}
+
 .ed-float-editor {
   position: absolute;
   z-index: 35;
@@ -1020,11 +1026,13 @@ body {
   position: absolute;
   box-sizing: border-box;
   cursor: move;
+  z-index: 2;
 }
 
 .ed-ann.selected {
   outline: 2px solid var(--ed-primary);
   outline-offset: 1px;
+  z-index: 24;
 }
 
 .ed-ann-text {

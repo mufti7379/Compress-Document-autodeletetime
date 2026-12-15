@@ -163,6 +163,8 @@ function resolveRealPdfFontMeta(pdfPage, fontName, styleInfo) {
     lower.includes('glyphless') ||
     lower.includes('tesseract') ||
     lower.includes('invisible') ||
+    lower.includes('ocrmypdf') ||
+    lower.includes('hidden') ||
     /^g_d\d+_f\d+$/i.test(cleanName);
 
   const combined = `${cleanName} ${styleInfo?.fontFamily || ''}`;
@@ -682,7 +684,7 @@ function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
         if (gapY > refH * 2.2 || gapY < -refH * 0.35) continue;
 
         const hRatio = Math.min(lastLn.fontH, item.fontH) / Math.max(lastLn.fontH, item.fontH, 1);
-        if (hRatio < 0.76) continue;
+        if (hRatio < 0.68) continue;
 
         if (cand._allCentered && isCentered && gapY <= refH * 1.15) {
           bestPar = cand;
@@ -694,14 +696,15 @@ function groupNativeLinesIntoParagraphs(mergedLines, pageW, pageH) {
         const overlapX = Math.min(cand.nx + cand.nw, nx + nw) - Math.max(cand.nx, nx);
         const minW = Math.min(cand.nw, nw);
         const prevEndsShort =
-          cand._lines.length >= 2 && lastLn.nw < cand.nw * 0.68 && /[.;:!?]$/.test(lastLn.text);
+          /;$/.test(lastLn.text) ||
+          (cand._lines.length >= 2 && lastLn.nw < cand.nw * 0.72 && /[.;:!?]$/.test(lastLn.text));
 
         if (
           !cand._allCentered &&
           !prevEndsShort &&
-          (leftDiff <= 0.028 || firstLineIndent) &&
-          overlapX >= minW * 0.45 &&
-          gapY <= refH * 1.55
+          (leftDiff <= 0.032 || firstLineIndent) &&
+          overlapX >= minW * 0.42 &&
+          gapY <= refH * 1.95
         ) {
           bestPar = cand;
           break;
@@ -1060,7 +1063,7 @@ const state = {
   fontSize: 14,
   bold: false,
   italic: false,
-  textBgWhite: true,
+  textBgWhite: false,
 
   annotations: [], // [{ id, pageId, type, ... }]
   selectedId: null,
@@ -1796,14 +1799,37 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         const fontMeta = resolveRealPdfFontMeta(pdfPage, item.fontName, styleInfo);
 
         const trimmedWord = str.trim();
-        if (/^[A-Za-z]{4,24}$/.test(trimmedWord) && wPx >= 16 && nativeSampleWords.length < 12) {
-          nativeSampleWords.push({
-            text: trimmedWord,
-            x: clamp01(xPx / pageW),
-            y: clamp01(yPx / pageH),
-            w: Math.min(1, wPx / pageW),
-            h: Math.min(1, (fontH * 1.24) / pageH),
-          });
+        if (wPx >= 16 && nativeSampleWords.length < 12) {
+          if (/^[A-Za-z]{4,24}$/.test(trimmedWord)) {
+            nativeSampleWords.push({
+              text: trimmedWord,
+              x: clamp01(xPx / pageW),
+              y: clamp01(yPx / pageH),
+              w: Math.min(1, wPx / pageW),
+              h: Math.min(1, (fontH * 1.24) / pageH),
+            });
+          } else if (trimmedWord.includes(' ')) {
+            // Split multi-word PDF.js text spans so 2D visual font matcher ALWAYS gets crisp single words!
+            const totalChars = Math.max(1, trimmedWord.length);
+            let charOffset = 0;
+            for (const tok of trimmedWord.split(/\s+/)) {
+              const idxInStr = trimmedWord.indexOf(tok, charOffset);
+              charOffset = Math.max(charOffset, idxInStr) + tok.length;
+              if (/^[A-Za-z]{5,20}$/.test(tok) && nativeSampleWords.length < 12) {
+                const wx = xPx + (idxInStr / totalChars) * wPx;
+                const ww = (tok.length / totalChars) * wPx;
+                if (ww >= 18) {
+                  nativeSampleWords.push({
+                    text: tok,
+                    x: clamp01(wx / pageW),
+                    y: clamp01(yPx / pageH),
+                    w: Math.min(1, ww / pageW),
+                    h: Math.min(1, (fontH * 1.24) / pageH),
+                  });
+                }
+              }
+            }
+          }
         }
 
         rawItems.push({
@@ -1888,13 +1914,15 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         const pageId = state.pages[state.currentPageIdx]?.id;
         if (!pageId) return;
 
-        // Reuse existing text annotation if user already edited this exact text block
+        // Reuse existing text annotation if user already edited this exact text block (even if moved!)
         const existing = state.annotations.find(
           (a) =>
             a.pageId === pageId &&
             a.type === 'text' &&
-            Math.abs(a.x - blk.nx) < 0.015 &&
-            Math.abs(a.y - blk.ny) < 0.015
+            ((Math.abs(a.x - blk.nx) < 0.015 && Math.abs(a.y - blk.ny) < 0.015) ||
+              (a.origBox &&
+                Math.abs(a.origBox.x - blk.nx) < 0.015 &&
+                Math.abs(a.origBox.y - blk.ny) < 0.015))
         );
         if (existing) {
           openFloatingTextEditor(existing, { isNew: false });
@@ -1915,13 +1943,23 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           y: matched.y,
           bgW: blk.nw,
           bgH: matched.bgH,
+          // Pin eraser strictly to the ORIGINAL PDF text coordinates so moving/editing NEVER leaves
+          // duplicate old text behind AND NEVER stamps an opaque white box over neighboring paragraphs!
+          origBox: {
+            x: blk.nx,
+            y: blk.ny,
+            w: blk.nw,
+            h: Math.max(blk.nh, matched.bgH),
+            bgColor: matched.bgColor || '#ffffff',
+            rotate: 0,
+          },
           ...(matched.inTable
             ? {
                 inTable: true,
-                cellX: blk.nx,
-                cellY: matched.y,
-                cellW: blk.nw,
-                cellH: matched.bgH,
+                cellX: Number(blk.cellX ?? blk.nx),
+                cellY: Number(blk.cellY ?? matched.y),
+                cellW: Number(blk.cellW ?? blk.nw),
+                cellH: Number(blk.cellH ?? matched.bgH),
               }
             : {}),
           text: blk.text,
@@ -1930,7 +1968,7 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           color: matched.color,
           bold: matched.bold,
           italic: matched.italic,
-          bgColor: matched.bgColor,
+          bgColor: 'transparent',
           align: matched.align,
           isParagraph: matched.isParagraph,
           lineHeightRatio: matched.lineHeightRatio,
@@ -2206,6 +2244,7 @@ async function convertPageSpecFullUniform(pageSpec) {
         ? Number(pageSkewDeg.toFixed(1))
         : 0;
 
+    const origPaperBg = sample.valid ? sample.bgColor : '#ffffff';
     state.annotations.push({
       id: genId(),
       pageId: pageSpec.id,
@@ -2216,6 +2255,14 @@ async function convertPageSpecFullUniform(pageSpec) {
       bgW: effectiveBgW,
       // Tight bgH prevents clipping adjacent lines (such as "REPUBLIK INDONESIA," above the Minister stamp!)
       bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
+      origBox: {
+        x: nx,
+        y: ny,
+        w: nw,
+        h: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
+        bgColor: origPaperBg,
+        rotate: autoTableRotate,
+      },
       ...(inTable
         ? {
             inTable: true,
@@ -2231,7 +2278,7 @@ async function convertPageSpecFullUniform(pageSpec) {
       color: sample.valid ? sample.inkColor : '#141414',
       bold: Boolean(isBold),
       italic: false,
-      bgColor: sample.valid ? sample.bgColor : '#ffffff',
+      bgColor: 'transparent',
       align: b.align || 'left',
       rotate: autoTableRotate,
       isParagraph,
@@ -2670,6 +2717,26 @@ function renderAnnotations() {
   const pageId = state.pages[state.currentPageIdx].id;
   const list = state.annotations.filter((a) => a.pageId === pageId);
 
+  // PASS 1: Render pinned original-text erasers underneath ALL text boxes (z-index: 1, pointer-events: none)
+  // Moving an edited text box keeps the original PDF text cleanly erased without carrying an opaque white sticker!
+  for (const ann of list) {
+    if (ann.type !== 'text' || !ann.origBox) continue;
+    const ob = ann.origBox;
+    if (!ob.bgColor || ob.bgColor === 'transparent') continue;
+    const er = document.createElement('div');
+    er.className = 'ed-orig-eraser';
+    er.style.left = `${clamp01(ob.x) * 100}%`;
+    er.style.top = `${clamp01(ob.y) * 100}%`;
+    er.style.width = `${Math.max(0.005, ob.w) * 100}%`;
+    er.style.height = `${Math.max(0.005, ob.h) * 100}%`;
+    er.style.backgroundColor = ob.bgColor;
+    if (ob.rotate) {
+      er.style.transformOrigin = 'center center';
+      er.style.transform = `rotate(${ob.rotate}deg)`;
+    }
+    els.overlayLayer.appendChild(er);
+  }
+
   for (const ann of list) {
     if (ann.type === 'draw' && Array.isArray(ann.points) && ann.points.length >= 2) {
       const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
@@ -2865,6 +2932,31 @@ function attachSelectionChrome(el, ann) {
       alignAnnotationToNearestParagraph(ann);
     });
     actions.appendChild(alignParBtn);
+
+    if (
+      ann.origBox &&
+      Math.hypot(ann.x - ann.origBox.x, ann.y - ann.origBox.y) > 0.004
+    ) {
+      const resetPosBtn = document.createElement('button');
+      resetPosBtn.type = 'button';
+      resetPosBtn.textContent = '↺ Posisi Asli';
+      resetPosBtn.title = 'Kembalikan kotak teks tepat ke posisi tulisan aslinya di PDF';
+      resetPosBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ann.x = ann.origBox.x;
+        ann.y = ann.origBox.y;
+        ann.bgW = ann.origBox.w;
+        if (ann.inTable) {
+          ann.cellX = ann.origBox.x;
+          ann.cellY = ann.origBox.y;
+        }
+        pushHistory();
+        renderAnnotations();
+        renderRulers(ann);
+        showToast('Kotak teks dikembalikan ke posisi aslinya di PDF.', 'success');
+      });
+      actions.appendChild(resetPosBtn);
+    }
   }
 
   const delBtn = document.createElement('button');
@@ -3297,6 +3389,8 @@ function mountFloatingTextEditorDom(ann) {
   }
   if (ann.bgColor && ann.bgColor !== 'transparent') {
     ta.style.backgroundColor = ann.bgColor;
+  } else if (ann.origBox && ann.origBox.bgColor && ann.origBox.bgColor !== 'transparent') {
+    ta.style.backgroundColor = ann.origBox.bgColor;
   }
   const estWrapRows =
     ann.isParagraph && ann.bgH
