@@ -987,7 +987,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     assert.ok(detectedGrid.vLines.length >= 4, `Harus mendeteksi >=4 garis vertikal tabel miring (dapat ${detectedGrid.vLines.length})`);
     assert.ok(detectedGrid.hLines.length >= 3, `Harus mendeteksi >=3 garis horizontal tabel miring (dapat ${detectedGrid.hLines.length})`);
 
-    // Test dense table TSV with tight cross-border gaps + "|" border artifact + legitimate "|" inside cell + multi-line cell
+    // Test dense table TSV: two different Tesseract block_nums in SAME cell on SAME row MUST unify into 1 cell block!
     const tableTsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
       '1\t1\t0\t0\t0\t0\t0\t0\t1000\t800\t-1\t',
@@ -995,39 +995,43 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
       '5\t1\t1\t1\t1\t1\t265\t155\t22\t20\t95\t1',
       // Border artifact "|" sitting right on sloped x≈303 -> must be discarded!
       '5\t1\t1\t1\t1\t2\t300\t155\t4\t24\t80\t|',
-      // Row 1 Col 2 (x=300..650): multi-line cell with legitimate "|" separator inside cell!
+      // Row 1 Col 2 (x=300..650): intentionally split across block_num=1 & block_num=9 -> MUST unify into 1 single cell!
       '5\t1\t1\t1\t1\t3\t316\t155\t90\t20\t95\tHUKUM',
-      '5\t1\t1\t1\t1\t4\t412\t155\t4\t20\t90\t|',
-      '5\t1\t1\t1\t1\t5\t422\t155\t80\t20\t95\tJAKSA',
-      '5\t1\t1\t1\t2\t1\t316\t185\t130\t20\t95\tPERTAMA',
+      '5\t1\t9\t1\t1\t1\t412\t155\t4\t20\t90\t|',
+      '5\t1\t9\t1\t1\t2\t422\t155\t80\t20\t95\tJAKSA',
+      '5\t1\t9\t1\t2\t1\t316\t185\t130\t20\t95\tPERTAMA',
       // Row 2 Col 2 (y=300..500): separated by sloped horizontal border y≈300 -> MUST NOT merge with Row 1 Col 2!
       '5\t1\t1\t1\t3\t1\t316\t330\t140\t20\t95\tANALIS',
     ].join('\n');
     const parsedTable = parseTesseractTsvToBlocks(tableTsv, 1000, 800, detectedGrid);
     assert.strictEqual(parsedTable.tableDetected, true, 'Halaman tabel miring harus terdeteksi tableDetected=true');
-    assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel tanpa noise "|" pada garis');
+    assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel tanpa overlap & tanpa noise "|"');
     assert.strictEqual(parsedTable.blocks[0].text, '1');
     assert.strictEqual(parsedTable.blocks[0].align, 'center', 'Angka pendek dalam sel tabel harus otomatis rata tengah');
-    assert.strictEqual(parsedTable.blocks[1].text, 'HUKUM | JAKSA PERTAMA', 'Pemisah "|" di dalam isi sel harus dipertahankan');
+    assert.strictEqual(parsedTable.blocks[1].text, 'HUKUM | JAKSA PERTAMA', 'Pemisah "|" & kata lintas block_num di dalam sel sama harus menyatu utuh');
     assert.strictEqual(parsedTable.blocks[1].inTable, true);
     assert.ok(parsedTable.blocks[1].cellX > 0.295 && parsedTable.blocks[1].cellX + parsedTable.blocks[1].cellW < 0.66, 'Kotak sel harus ter-clamp ketat di dalam garis vertikal tabel');
     assert.strictEqual(parsedTable.blocks[2].text, 'ANALIS');
 
-    // Also test non-table justified multi-line paragraph merging
+    // Test non-table numbered list (points 2. and 3. with left markers MUST stay separate paragraphs!)
     const sampleTsv = [
       'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
       '1\t1\t0\t0\t0\t0\t0\t0\t1000\t1400\t-1\t',
-      '5\t1\t1\t1\t1\t1\t160\t100\t140\t20\t96\tIndonesia',
-      '5\t1\t1\t1\t1\t2\t336\t100\t120\t20\t95\tTahun',
-      '5\t1\t1\t1\t1\t3\t492\t100\t220\t20\t95\t2023',
+      '5\t1\t1\t1\t1\t1\t100\t100\t25\t20\t95\t2.',
+      '5\t1\t1\t1\t1\t2\t160\t100\t140\t20\t96\tIndonesia',
+      '5\t1\t1\t1\t1\t3\t336\t100\t120\t20\t95\tTahun',
+      '5\t1\t1\t1\t1\t4\t492\t100\t220\t20\t95\t2023',
       '5\t1\t1\t1\t2\t1\t160\t134\t220\t20\t96\tLembaran',
-      '5\t1\t1\t1\t2\t2\t400\t134\t312\t20\t95\tNegara',
+      '5\t1\t1\t1\t2\t2\t400\t134\t312\t20\t95\tNegara;',
+      '5\t1\t1\t1\t3\t1\t100\t168\t25\t20\t95\t3.',
+      '5\t1\t1\t1\t3\t2\t160\t168\t240\t20\t96\tPeraturan',
+      '5\t1\t1\t1\t3\t3\t420\t168\t220\t20\t96\tPemerintah',
     ].join('\n');
     const parsedOcr = parseTesseractTsvToBlocks(sampleTsv, 1000, 1400);
-    assert.strictEqual(parsedOcr.blocks.length, 1, 'Paragraf 2 baris justified harus menyatu jadi 1 blok utuh');
-    assert.strictEqual(parsedOcr.blocks[0].text, 'Indonesia Tahun 2023 Lembaran Negara');
-    assert.strictEqual(parsedOcr.blocks[0].lineCount, 2);
-    assert.ok(parsedOcr.pageBodyFontH > 0 && parsedOcr.blocks[0].medianWordH > 0);
+    const bodyTexts = parsedOcr.blocks.map((b) => b.text);
+    assert.ok(bodyTexts.includes('Indonesia Tahun 2023 Lembaran Negara;'), 'Paragraf poin 2 harus menyatu utuh');
+    assert.ok(bodyTexts.includes('Peraturan Pemerintah'), 'Paragraf poin 3 harus terpisah dari poin 2 (tidak boleh digabung!)');
+    assert.ok(parsedOcr.pageBodyFontH > 0);
     assert.ok(Array.isArray(parsedOcr.sampleWords) && parsedOcr.sampleWords.some((w) => w.text === 'Indonesia'));
 
     const ocrBoxEmptyRes = await fetch(`${baseUrl}/api/pdf/ocr-page-boxes`, { method: 'POST' });

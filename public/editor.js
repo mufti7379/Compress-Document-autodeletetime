@@ -558,6 +558,9 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
 
   if (scanMasks.length >= 1) {
     const scores = new Map();
+    let scanFootSum = 0; let scanFootCnt = 0;
+    let helvFootSum = 0; let helvFootCnt = 0;
+
     for (const cand of VISUAL_FONT_CANDIDATES) {
       let totalScore = 0;
       for (const item of scanMasks) {
@@ -566,13 +569,31 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
         const sReg = compareInkMasks(item.mask, regMask, item.text);
         const sBold = compareInkMasks(item.mask, boldMask, item.text);
         totalScore += Math.max(sReg, sBold);
+
+        if (cand.family === 'helvetica' && !/[gjpqy,;()]/.test(item.text)) {
+          if (item.mask.footMidRatio) { scanFootSum += item.mask.footMidRatio; scanFootCnt += 1; }
+          if (regMask && regMask.footMidRatio) { helvFootSum += regMask.footMidRatio; helvFootCnt += 1; }
+        }
       }
       scores.set(cand.family, totalScore / scanMasks.length);
     }
 
-    let bestFamily = 'Bookman Old Style';
+    // Two-stage Serif guard: on descender-free words, Serif fonts (Bookman Old Style / Times)
+    // have clearly wider/denser baseline feet than Helvetica/Arial. Never let Helvetica win on a Serif page!
+    const avgScanFoot = scanFootCnt > 0 ? scanFootSum / scanFootCnt : 1.0;
+    const avgHelvFoot = helvFootCnt > 0 ? helvFootSum / helvFootCnt : 1.0;
+    const serifFamilies = ['Bookman Old Style', 'Libre Baskerville', 'times'];
+    const bestSerifScore = Math.max(...serifFamilies.map((f) => scores.get(f) ?? 0));
+    const helvScore = scores.get('helvetica') ?? 0;
+    const pageHasSerifs =
+      (scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.06) ||
+      bestSerifScore >= helvScore - 0.032;
+
+    const pool = pageHasSerifs ? serifFamilies : VISUAL_FONT_CANDIDATES.map((c) => c.family);
+    let bestFamily = pool[0];
     let bestScore = -1;
-    for (const [fam, sc] of scores.entries()) {
+    for (const fam of pool) {
+      const sc = scores.get(fam) ?? -1;
       if (sc > bestScore) {
         bestScore = sc;
         bestFamily = fam;
@@ -1732,6 +1753,7 @@ async function convertPageSpecFullUniform(pageSpec) {
   const refPageW = Math.max(400, state.pageWidthPx || offCanvas.width);
   const refPageH = Math.max(500, state.pageHeightPx || offCanvas.height);
   let skippedStamps = 0;
+  let skippedLowConf = 0;
   let added = 0;
 
   for (const b of blocks) {
@@ -1740,6 +1762,17 @@ async function convertPageSpecFullUniform(pageSpec) {
     const ny = clamp01(b.y);
     const nw = Math.min(1 - nx, Math.max(0.014, Number(b.w) || 0.04));
     const nh = Math.min(1 - ny, Math.max(0.011, Number(b.h) || 0.018));
+
+    // Low-confidence OCR guard: never overwrite clean original print with garbled OCR
+    // (such as "an", "pata", "vw", "to", "nw", "ey", "nN" on tiny table numbers/headers!)
+    const conf = Number(b.conf ?? 85);
+    const txtTrim = String(b.text || '').trim();
+    const isValidShortMarker = /^(\d{1,4}[.)]?|[a-z][.)]|[A-Z]|NO|:)$/i.test(txtTrim);
+    if (conf < 56 || (txtTrim.length <= 4 && !isValidShortMarker && conf < 78)) {
+      skippedLowConf += 1;
+      continue;
+    }
+
     const isParagraph = inTable || (Number(b.lineCount) || 1) >= 2;
     const blkWordH = Number(b.medianWordH || b.fontH || (inTable ? pageTableWordH : pageBodyWordH));
     const baseWordH = inTable ? pageTableWordH : pageBodyWordH;
@@ -1756,13 +1789,17 @@ async function convertPageSpecFullUniform(pageSpec) {
       continue;
     }
 
-    const isAllCaps = b.text.length >= 4 && !/[a-z]/.test(b.text) && /[A-Z]/.test(b.text);
+    const isAllCaps = txtTrim.length >= 4 && !/[a-z]/.test(txtTrim) && /[A-Z]/.test(txtTrim);
     let fontSizeRatio;
-    if (relToBody >= 0.78 && relToBody <= 1.22) {
-      fontSizeRatio = inTable ? unifiedTableFontRatio : unifiedBodyFontRatio;
+    if (inTable) {
+      // Strictly lock ALL table cells to uniform table font size (prevents giant "HUKUM |" / "36" / "3 4"!)
+      const tableMult = relToBody > 1.15 ? 1.08 : relToBody < 0.8 ? 0.92 : 1.0;
+      fontSizeRatio = Math.max(0.0068, Math.min(0.0165, unifiedTableFontRatio * tableMult));
+    } else if (relToBody >= 0.78 && relToBody <= 1.24) {
+      fontSizeRatio = unifiedBodyFontRatio;
     } else {
-      const div = inTable ? 0.80 : isAllCaps ? 0.74 : 0.88;
-      fontSizeRatio = Math.max(inTable ? 0.0068 : 0.0085, Math.min(0.038, blkWordH / div));
+      const div = isAllCaps ? 0.76 : 0.88;
+      fontSizeRatio = Math.max(0.0085, Math.min(0.028, blkWordH / div));
     }
 
     const isBold = isAllCaps && relToBody > 1.05 ? sample.strokeRatio > 0.18 : sample.isBold;
@@ -1799,7 +1836,8 @@ async function convertPageSpecFullUniform(pageSpec) {
       x: nx,
       y: ny,
       bgW: nw,
-      bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.16),
+      // Tight bgH prevents clipping adjacent lines (such as "REPUBLIK INDONESIA," above the Minister stamp!)
+      bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
       ...(inTable
         ? {
             inTable: true,
@@ -1824,7 +1862,7 @@ async function convertPageSpecFullUniform(pageSpec) {
   }
 
   state.convertedPages.add(pageSpec.id);
-  return { count: added, skippedStamps, detectedFont };
+  return { count: added, skippedStamps, skippedLowConf, detectedFont };
 }
 
 /**

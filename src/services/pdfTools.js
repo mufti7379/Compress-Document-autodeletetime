@@ -1000,8 +1000,8 @@ async function detectTableGridLines(imageBuffer) {
     const height = info.height;
     if (width < 120 || height < 120) return { vLines: [], hLines: [], width, height };
 
-    // Strict dark threshold ignores light-gray watermarks (luma 200-245) while catching printed table borders
-    const darkThreshold = 155;
+    // Catch thin printed table borders while ignoring light-gray watermarks (luma 200-248)
+    const darkThreshold = 172;
     const minMicroH = Math.max(20, Math.floor(width * 0.018));
     const minTotalH = Math.max(85, Math.floor(width * 0.12));
     const minMicroV = Math.max(18, Math.floor(height * 0.012));
@@ -1249,7 +1249,8 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
   const vLines = gridLines && Array.isArray(gridLines.vLines) ? gridLines.vLines : [];
   const hLines = gridLines && Array.isArray(gridLines.hLines) ? gridLines.hLines : [];
 
-  const lineGroups = new Map();
+  const allWords = [];
+  const wordCandidates = [];
 
   for (let i = 1; i < lines.length; i += 1) {
     const raw = lines[i];
@@ -1273,14 +1274,14 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
 
     if (level !== 5 || !text) continue;
     if (!Number.isFinite(left) || !Number.isFinite(top) || width <= 1 || height <= 2) continue;
-    // Discard giant artifacts (e.g. table borders misread as a single tall glyph)
     if (height > pageH * 0.22 || width > pageW * 0.98) continue;
+
+    const cx = left + width / 2;
+    const cy = top + height / 2;
 
     // Discard OCR border-line noise glyphs ("|", "I", "l", "[", "]", "_") sitting directly on a sloped table border!
     // Keeps legitimate "|" separators inside cell text (e.g. "S-1 ILMU HUKUM | S-1 HUKUM").
     if (/^[|Il!\[\]_—–\-=.,:;]{1,2}$/.test(text)) {
-      const cx = left + width / 2;
-      const cy = top + height / 2;
       const onVBorder = vLines.some(
         (vl) => cy >= vl.y1 - 4 && cy <= vl.y2 + 4 && Math.abs(cx - lineXAt(vl, cy)) <= 6
       );
@@ -1294,41 +1295,202 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     const minConf = hasAlphaNum ? 15 : 40;
     if (Number.isFinite(conf) && conf >= 0 && conf < minConf) continue;
 
-    const key = `${cols[1]}:${cols[2]}:${cols[3]}:${cols[4]}`;
-    if (!lineGroups.has(key)) lineGroups.set(key, []);
-    lineGroups.get(key).push({
+    const wObj = {
       left,
       top,
       width,
       height,
       right: left + width,
       bottom: top + height,
+      cx,
+      cy,
       conf: Number.isFinite(conf) ? conf : 75,
       text,
-    });
+      cell: findEnclosingTableCell(cx, cy, vLines, hLines),
+    };
+    allWords.push(wObj);
+
+    if (wObj.conf >= 70 && /^[A-Za-z]{4,24}$/.test(wObj.text) && wObj.width >= 20 && wObj.height >= 8) {
+      wordCandidates.push({
+        text: wObj.text,
+        x: Number((wObj.left / pageW).toFixed(5)),
+        y: Number((wObj.top / pageH).toFixed(5)),
+        w: Number((wObj.width / pageW).toFixed(5)),
+        h: Number((wObj.height / pageH).toFixed(5)),
+        conf: Math.round(wObj.conf),
+        _score: wObj.text.length * 10 + wObj.conf,
+      });
+    }
   }
 
-  const rawBlocks = [];
-  const wordCandidates = [];
-  for (const words of lineGroups.values()) {
-    words.sort((a, b) => a.left - b.left);
-    for (const w of words) {
-      if (w.conf >= 70 && /^[A-Za-z]{4,24}$/.test(w.text) && w.width >= 20 && w.height >= 8) {
-        wordCandidates.push({
-          text: w.text,
-          x: Number((w.left / pageW).toFixed(5)),
-          y: Number((w.top / pageH).toFixed(5)),
-          w: Number((w.width / pageW).toFixed(5)),
-          h: Number((w.height / pageH).toFixed(5)),
-          conf: Math.round(w.conf),
-          _score: w.text.length * 10 + w.conf,
+  // Helper: cluster a flat word list into clean horizontal visual lines purely by Y coordinate
+  // (immune to Tesseract splitting one visual line into multiple random block_nums!)
+  const clusterWordsIntoVisualLines = (wordList) => {
+    const sorted = [...wordList].sort((a, b) => a.cy - b.cy || a.left - b.left);
+    const vRows = [];
+    for (const w of sorted) {
+      let target = null;
+      let bestDy = Infinity;
+      for (let i = vRows.length - 1; i >= 0; i -= 1) {
+        const r = vRows[i];
+        const dy = Math.abs(w.cy - r.avgCy);
+        const tol = Math.max(6, Math.min(w.height, r.avgH) * 0.58);
+        if (dy <= tol && dy < bestDy) {
+          bestDy = dy;
+          target = r;
+        }
+        if (w.cy - r.avgCy > Math.max(40, r.avgH * 2.5)) break;
+      }
+      if (target) {
+        target.words.push(w);
+        target.sumCy += w.cy;
+        target.sumH += w.height;
+        target.avgCy = target.sumCy / target.words.length;
+        target.avgH = target.sumH / target.words.length;
+      } else {
+        vRows.push({
+          words: [w],
+          sumCy: w.cy,
+          sumH: w.height,
+          avgCy: w.cy,
+          avgH: w.height,
         });
       }
     }
-    const segs = [];
-    const leftLabelRe = /^(Menimbang|Mengingat|Memperhatikan|MEMUTUSKAN|MENETAPKAN|Menetapkan|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH|:|\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)])$/i;
+    for (const r of vRows) {
+      r.words.sort((a, b) => a.left - b.left);
+    }
+    vRows.sort((a, b) => a.avgCy - b.avgCy);
+    return vRows;
+  };
 
-    for (const w of words) {
+  // ==================== PATH A: TABLE CELLS (EXACTLY 1 UNIFIED BLOCK PER ENCLOSED CELL!) ====================
+  // Eliminates ALL intra-cell white-box overlap (e.g. "KEJAKSAAN AGUNG" or "S-1 ILMU HUKUM" getting wiped!)
+  const cellWordMap = new Map();
+  const nonTableWords = [];
+  for (const w of allWords) {
+    if (w.cell) {
+      if (!cellWordMap.has(w.cell.key)) cellWordMap.set(w.cell.key, { cell: w.cell, words: [] });
+      cellWordMap.get(w.cell.key).words.push(w);
+    } else {
+      nonTableWords.push(w);
+    }
+  }
+
+  const bodyLineFontHs = [];
+  const tableLineFontHs = [];
+  const blocks = [];
+
+  for (const { cell, words } of cellWordMap.values()) {
+    const vRows = clusterWordsIntoVisualLines(words);
+    if (vRows.length === 0) continue;
+
+    const lineTexts = [];
+    const wordHeights = [];
+    const lineYs = [];
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    let confSum = 0;
+
+    for (const r of vRows) {
+      const txt = r.words.map((x) => x.text).join(' ').replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      lineTexts.push(txt);
+      let rowTop = Infinity;
+      for (const w of r.words) {
+        wordHeights.push(w.height);
+        confSum += w.conf;
+        if (w.left < minLeft) minLeft = w.left;
+        if (w.top < minTop) minTop = w.top;
+        if (w.right > maxRight) maxRight = w.right;
+        if (w.bottom > maxBottom) maxBottom = w.bottom;
+        if (w.top < rowTop) rowTop = w.top;
+      }
+      lineYs.push(rowTop);
+    }
+    if (lineTexts.length === 0) continue;
+
+    wordHeights.sort((a, b) => a - b);
+    const medWordPx = wordHeights[Math.floor(wordHeights.length / 2)] || 14;
+    const medWordH = medWordPx / pageH;
+    tableLineFontHs.push(medWordH);
+
+    const cLeft = Math.min(pageW - 4, cell.left + 3);
+    const cRight = Math.max(cLeft + 6, cell.right - 3);
+    const cTop = cell.top !== null ? Math.min(pageH - 4, cell.top + 2) : Math.max(0, minTop - 2);
+    const cBottom = cell.bottom !== null ? Math.max(cTop + 8, cell.bottom - 2) : Math.min(pageH, maxBottom + 2);
+
+    const cellX = Number((cLeft / pageW).toFixed(5));
+    const cellY = Number((cTop / pageH).toFixed(5));
+    const cellW = Number(((cRight - cLeft) / pageW).toFixed(5));
+    const cellH = Number(((cBottom - cTop) / pageH).toFixed(5));
+
+    const padX = Math.min(4, medWordPx * 0.14);
+    const padY = Math.min(3, medWordPx * 0.12);
+    const tx0 = Math.max(cLeft, minLeft - padX);
+    const ty0 = Math.max(cTop, minTop - padY);
+    const tx1 = Math.min(cRight, maxRight + padX);
+    const ty1 = Math.min(cBottom, maxBottom + padY);
+
+    const text = lineTexts.join(' ').replace(/-\s+/g, '-').trim();
+    const avgConf = Math.round(confSum / Math.max(1, words.length));
+
+    const textWNorm = (tx1 - tx0) / pageW;
+    const textCenter = (tx0 + tx1) / (2 * pageW);
+    const cellCenter = cellX + cellW / 2;
+    const isShortNumber = /^[\d.,\-/]{1,6}$/.test(text);
+    const isCenteredInCell = textWNorm < cellW * 0.78 && Math.abs(textCenter - cellCenter) <= cellW * 0.18;
+    const align = isShortNumber || isCenteredInCell ? 'center' : 'left';
+
+    const outX = align === 'center' ? cellX : Number((tx0 / pageW).toFixed(5));
+    const outW = align === 'center' ? cellW : Number((Math.max(6, tx1 - tx0) / pageW).toFixed(5));
+    const outY = Number((ty0 / pageH).toFixed(5));
+    const outH = Number((Math.max(8, ty1 - ty0) / pageH).toFixed(5));
+
+    let lineStepRatio = null;
+    if (lineYs.length >= 2) {
+      let stepSum = 0;
+      for (let li = 1; li < lineYs.length; li += 1) {
+        stepSum += Math.max(medWordPx * 1.05, lineYs[li] - lineYs[li - 1]);
+      }
+      lineStepRatio = Number((stepSum / (lineYs.length - 1) / pageH).toFixed(5));
+    }
+
+    blocks.push({
+      text,
+      x: outX,
+      y: outY,
+      w: outW,
+      h: outH,
+      fontH: Number((medWordH * 1.1).toFixed(5)),
+      medianWordH: Number(medWordH.toFixed(5)),
+      lineCount: lineTexts.length,
+      lineStepRatio,
+      align,
+      inTable: true,
+      cellX,
+      cellY,
+      cellW,
+      cellH,
+      firstLineH: Number((Math.max(8, medWordPx * 1.3) / pageH).toFixed(5)),
+      firstLineText: lineTexts[0],
+      conf: avgConf,
+      _sortY: ty0,
+      _sortX: tx0,
+    });
+  }
+
+  // ==================== PATH B: NON-TABLE BODY & HEADINGS (VISUAL LINE -> PARAGRAPH GROUPING) ====================
+  const nonTableRows = clusterWordsIntoVisualLines(nonTableWords);
+  const leftLabelRe = /^(Menimbang|Mengingat|Memperhatikan|MEMUTUSKAN|MENETAPKAN|Menetapkan|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH|:|\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)])$/i;
+  const rawBodyLines = [];
+  const leftMarkers = []; // tracks left bullet/number markers so numbered points 2., 3., 7., 8., 9. NEVER merge!
+
+  for (const row of nonTableRows) {
+    const segs = [];
+    for (const w of row.words) {
       const cur = segs[segs.length - 1];
       if (!cur) {
         segs.push({
@@ -1342,32 +1504,20 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
         continue;
       }
 
-      const avgH =
-        cur.heights.reduce((s, v) => s + v, 0) / Math.max(1, cur.heights.length);
+      const avgH = cur.heights.reduce((s, v) => s + v, 0) / Math.max(1, cur.heights.length);
       const gap = w.left - cur.right;
       const midY = (Math.min(cur.top, w.top) + Math.max(cur.bottom, w.bottom)) / 2;
-
-      // HARD RULE: NEVER merge across a detected vertical table border!
       const crossesVBorder = hasVerticalBorderBetween(cur.right, w.left, midY, vLines);
-      const curCell = findEnclosingTableCell((cur.left + cur.right) / 2, midY, vLines, hLines);
-      const nextCell = findEnclosingTableCell((w.left + w.right) / 2, midY, vLines, hLines);
-      const differentCells = Boolean(
-        (curCell && nextCell && curCell.key !== nextCell.key) ||
-          (Boolean(curCell) !== Boolean(nextCell))
-      );
-
       const curText = cur.words.map((x) => x.text).join(' ').trim();
       const curIsLeftLabel = cur.words.length <= 2 && leftLabelRe.test(curText);
       const nextIsColonOrMarker = /^(:|\d{1,3}[.)]|[a-z][.)])$/i.test(w.text);
 
-      // Inside a table cell: tighter inline gap; outside tables: generous justified-paragraph gap!
-      const maxInlineGap = curCell
-        ? Math.max(18, avgH * 2.1)
-        : curIsLeftLabel || nextIsColonOrMarker
-        ? Math.max(14, avgH * 1.15)
-        : Math.max(46, avgH * 4.2);
+      const maxInlineGap =
+        curIsLeftLabel || nextIsColonOrMarker
+          ? Math.max(14, avgH * 1.15)
+          : Math.max(52, avgH * 4.5);
 
-      if (!crossesVBorder && !differentCells && gap <= maxInlineGap) {
+      if (!crossesVBorder && gap <= maxInlineGap) {
         cur.words.push(w);
         cur.left = Math.min(cur.left, w.left);
         cur.top = Math.min(cur.top, w.top);
@@ -1387,104 +1537,74 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     }
 
     for (const seg of segs) {
-      const joined = seg.words
-        .map((x) => x.text)
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+      const joined = seg.words.map((x) => x.text).join(' ').replace(/\s+/g, ' ').trim();
       if (!joined) continue;
-
       const sortedH = [...seg.heights].sort((a, b) => a - b);
       const medianH = sortedH[Math.floor(sortedH.length / 2)] || (seg.bottom - seg.top);
-      const boxH = Math.max(6, seg.bottom - seg.top);
       const padX = Math.min(4, medianH * 0.14);
       const padY = Math.min(3, medianH * 0.12);
+      const x0 = Math.max(0, seg.left - padX);
+      const y0 = Math.max(0, seg.top - padY);
+      const x1 = Math.min(pageW, seg.right + padX);
+      const y1 = Math.min(pageH, seg.bottom + padY);
+      const avgConf = Math.round(seg.words.reduce((s, x) => s + x.conf, 0) / seg.words.length);
 
-      const cx = (seg.left + seg.right) / 2;
-      const cy = (seg.top + seg.bottom) / 2;
-      const cell = findEnclosingTableCell(cx, cy, vLines, hLines);
-
-      let x0 = Math.max(0, seg.left - padX);
-      let y0 = Math.max(0, seg.top - padY);
-      let x1 = Math.min(pageW, seg.right + padX);
-      let y1 = Math.min(pageH, seg.bottom + padY);
-
-      if (cell) {
-        x0 = Math.max(cell.left + 3, x0);
-        x1 = Math.min(cell.right - 3, x1);
-        if (cell.top !== null) y0 = Math.max(cell.top + 2, y0);
-        if (cell.bottom !== null) y1 = Math.min(cell.bottom - 2, y1);
-      }
-
-      const avgConf =
-        seg.words.reduce((s, x) => s + x.conf, 0) / Math.max(1, seg.words.length);
-
-      rawBlocks.push({
+      const lnObj = {
         text: joined,
         x: Number((x0 / pageW).toFixed(5)),
         y: Number((y0 / pageH).toFixed(5)),
         w: Number((Math.max(4, x1 - x0) / pageW).toFixed(5)),
         h: Number((Math.max(6, y1 - y0) / pageH).toFixed(5)),
-        fontH: Number((Math.max(6, Math.min(boxH, medianH * 1.12)) / pageH).toFixed(5)),
-        conf: Math.round(avgConf),
+        fontH: Number((Math.max(6, medianH * 1.12) / pageH).toFixed(5)),
+        conf: avgConf,
         _sortY: y0,
         _sortX: x0,
         _rightX: x1,
         _bottomY: y1,
+        _cy: (y0 + y1) / 2,
         _medianH: medianH,
-        _cell: cell,
-        _cellKey: cell ? cell.key : null,
-      });
+      };
+      rawBodyLines.push(lnObj);
+
+      if (leftLabelRe.test(joined) || (lnObj.w < 0.1 && joined.length <= 6 && /^(\d+[.)]?|[a-z][.)]|:)$/i.test(joined))) {
+        leftMarkers.push({ rightX: x1, cy: lnObj._cy, h: medianH });
+      }
     }
   }
 
-  rawBlocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
+  rawBodyLines.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
 
-  // Merge consecutive lines into unified paragraphs OR unified multi-line table cells!
-  // NEVER merge across a detected horizontal table border or across different table cells!
-  const newPointPattern = /^(\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)]|[•\-–—:]|Pasal\s|BAB\s|Menimbang|Mengingat|MEMUTUSKAN|MENETAPKAN|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH)/i;
+  const newPointPattern = /^(\d{1,3}[.)]|[a-z][.)]|[ivxlcdm]+[.)]|[•\-–—:]|Pasal\s|BAB\s|Menimbang|Mengingat|Memperhatikan|MEMUTUSKAN|MENETAPKAN|Menetapkan|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH)/i;
   const paragraphs = [];
 
-  for (const ln of rawBlocks) {
-    const inTable = Boolean(ln._cell);
-    const isShortMarker = !inTable && ln.w < 0.1 && ln.text.length <= 6;
-    const isNewPointStart = !inTable && newPointPattern.test(ln.text);
+  for (const ln of rawBodyLines) {
+    const isShortMarker = ln.w < 0.12 && (ln.text.length <= 6 || leftLabelRe.test(ln.text));
+    const isNewPointStart = newPointPattern.test(ln.text);
+    const hasMarkerOnLeft =
+      !isShortMarker &&
+      leftMarkers.some(
+        (m) => m.rightX < ln._sortX + 12 && Math.abs(m.cy - ln._cy) <= Math.max(ln._medianH, m.h) * 0.95
+      );
     const lnCenter = ln.x + ln.w / 2;
-    const lnCentered = !inTable && Math.abs(lnCenter - 0.5) <= 0.045 && ln.x >= 0.11 && ln.x + ln.w <= 0.89;
+    const lnCentered = Math.abs(lnCenter - 0.5) <= 0.045 && ln.x >= 0.11 && ln.x + ln.w <= 0.89;
 
     let bestPar = null;
-    if (inTable) {
-      // Inside a table: merge ONLY with lines in the EXACT SAME enclosed table cell!
+    if (!isShortMarker && !isNewPointStart && !hasMarkerOnLeft) {
       for (let pi = paragraphs.length - 1; pi >= 0; pi -= 1) {
         const cand = paragraphs[pi];
-        if (!cand._cellKey || cand._cellKey !== ln._cellKey) continue;
-        const lastLn = cand._lines[cand._lines.length - 1];
-        const gapY = ln._sortY - lastLn._bottomY;
-        const refH = Math.max(lastLn._medianH, ln._medianH, 8);
-        if (gapY < -refH * 0.4 || gapY > refH * 2.4) continue;
-        const midX = (Math.max(lastLn._sortX, ln._sortX) + Math.min(lastLn._rightX, ln._rightX)) / 2;
-        if (hasHorizontalBorderBetween(lastLn._bottomY, ln._sortY, midX, hLines)) continue;
-        bestPar = cand;
-        break;
-      }
-    } else if (!isShortMarker && !isNewPointStart) {
-      for (let pi = paragraphs.length - 1; pi >= 0; pi -= 1) {
-        const cand = paragraphs[pi];
-        if (cand._isShortMarker || cand._cellKey) continue;
+        if (cand._isShortMarker) continue;
         const lastLn = cand._lines[cand._lines.length - 1];
         const gapY = ln._sortY - lastLn._bottomY;
         const refH = Math.max(lastLn._medianH, ln._medianH, 10);
-        if (gapY > refH * 2.2) continue;
-        if (gapY < -refH * 0.35) continue;
+        if (gapY > refH * 2.1 || gapY < -refH * 0.35) continue;
 
         const midX = (Math.max(lastLn._sortX, ln._sortX) + Math.min(lastLn._rightX, ln._rightX)) / 2;
         if (hasHorizontalBorderBetween(lastLn._bottomY, ln._sortY, midX, hLines)) continue;
 
         const hRatio = Math.min(lastLn._medianH, ln._medianH) / Math.max(lastLn._medianH, ln._medianH, 1);
-        if (hRatio < 0.76) continue;
+        if (hRatio < 0.78) continue;
 
-        const candCentered = cand._allCentered;
-        if (candCentered && lnCentered && gapY <= refH * 1.15) {
+        if (cand._allCentered && lnCentered && gapY <= refH * 1.15) {
           bestPar = cand;
           break;
         }
@@ -1495,12 +1615,14 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
         const minW = Math.min(cand.w, ln.w);
         const alignedLeft = leftDiff <= 0.028 || firstLineIndent;
 
-        const prevEndsShort =
-          cand._lines.length >= 2 && lastLn.w < cand.w * 0.68 && /[.;:!?]$/.test(lastLn.text);
+        // End paragraph cleanly on semicolon ";" (Indonesian legal list item ending) or short closing line!
+        const prevEndsParagraph =
+          /;$/.test(lastLn.text) ||
+          (cand._lines.length >= 2 && lastLn.w < cand.w * 0.78 && /[.;:!?]$/.test(lastLn.text));
 
         if (
-          !candCentered &&
-          !prevEndsShort &&
+          !cand._allCentered &&
+          !prevEndsParagraph &&
           alignedLeft &&
           overlapX >= minW * 0.45 &&
           gapY <= refH * 1.55
@@ -1532,25 +1654,18 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
         _baseX: ln.x,
         _isShortMarker: isShortMarker,
         _allCentered: lnCentered,
-        _cell: ln._cell,
-        _cellKey: ln._cellKey,
         _lines: [ln],
       });
     }
   }
 
-  const bodyLineFontHs = [];
-  const tableLineFontHs = [];
-
-  const blocks = paragraphs.map((p) => {
+  for (const p of paragraphs) {
     const lineCount = p._lines.length;
-    const inTable = Boolean(p._cell);
     const sortedFontH = p._lines.map((l) => l.fontH).sort((a, b) => a - b);
     const medFontH = sortedFontH[Math.floor(sortedFontH.length / 2)] || p.fontH;
     const sortedWordH = p._lines.map((l) => l._medianH / pageH).sort((a, b) => a - b);
     const medWordH = sortedWordH[Math.floor(sortedWordH.length / 2)] || medFontH;
-    if (inTable) tableLineFontHs.push(medWordH);
-    else bodyLineFontHs.push(medWordH);
+    bodyLineFontHs.push(medWordH);
 
     let lineStepRatio = null;
     if (lineCount >= 2) {
@@ -1562,79 +1677,40 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     }
 
     const joiner = p._allCentered ? '\n' : ' ';
-    const text = p._lines
-      .map((l) => l.text)
-      .join(joiner)
-      .replace(/-\s+/g, '-')
-      .trim();
+    const text = p._lines.map((l) => l.text).join(joiner).replace(/-\s+/g, '-').trim();
 
     let align = 'left';
-    let cellBounds = null;
-    let outX = p.x;
-    let outY = p.y;
-    let outW = p.w;
-    let outH = p.h;
-
-    if (inTable && p._cell) {
-      const cLeft = Math.min(pageW - 4, p._cell.left + 3);
-      const cRight = Math.max(cLeft + 6, p._cell.right - 3);
-      const cTop = p._cell.top !== null ? Math.min(pageH - 4, p._cell.top + 2) : Math.max(0, Math.floor(p.y * pageH));
-      const cBottom = p._cell.bottom !== null ? Math.max(cTop + 8, p._cell.bottom - 2) : Math.min(pageH, Math.ceil((p.y + p.h) * pageH));
-
-      const cellX = Number((cLeft / pageW).toFixed(5));
-      const cellY = Number((cTop / pageH).toFixed(5));
-      const cellW = Number(((cRight - cLeft) / pageW).toFixed(5));
-      const cellH = Number(((cBottom - cTop) / pageH).toFixed(5));
-      cellBounds = { cellX, cellY, cellW, cellH };
-
-      // Keep the editable box tightly around the ACTUAL text inside cell walls
-      // (so background watermarks like Garuda/"panrb" and sibling blocks in tall cells are NOT wiped out!)
-      outX = Math.max(cellX, p.x);
-      outY = Math.max(cellY, p.y);
-      const maxRight = cellX + cellW;
-      const maxBottom = cellY + cellH;
-      outW = Math.max(0.012, Math.min(maxRight - outX, p.w));
-      outH = Math.max(0.01, Math.min(maxBottom - outY, p.h));
-
-      // Auto-center short numeric cells (No. / Alokasi Formasi) and centered header cells
-      const textCenter = p.x + p.w / 2;
-      const cellCenter = cellX + cellW / 2;
-      const isShortNumber = /^[\d.,\-/]{1,6}$/.test(text);
-      const isCenteredInCell = p.w < cellW * 0.78 && Math.abs(textCenter - cellCenter) <= cellW * 0.16;
-      align = isShortNumber || isCenteredInCell ? 'center' : 'left';
-      if (align === 'center') {
-        outX = cellX;
-        outW = cellW;
-      }
-    } else if (p._allCentered) {
+    if (p._allCentered) {
       align = 'center';
     } else if (lineCount >= 2) {
       const nonLastRights = p._lines.slice(0, -1).map((l) => l.x + l.w);
-      const maxR = Math.max(...nonLastRights);
-      const minR = Math.min(...nonLastRights);
-      if (p.w >= 0.32 && maxR - minR <= 0.03) {
+      if (p.w >= 0.32 && Math.max(...nonLastRights) - Math.min(...nonLastRights) <= 0.03) {
         align = 'justify';
       }
     }
 
-    return {
+    blocks.push({
       text,
-      x: outX,
-      y: outY,
-      w: outW,
-      h: outH,
+      x: p.x,
+      y: p.y,
+      w: p.w,
+      h: p.h,
       fontH: medFontH,
       medianWordH: Number(medWordH.toFixed(5)),
       lineCount,
       lineStepRatio,
       align,
-      inTable,
-      ...(cellBounds || {}),
+      inTable: false,
       firstLineH: p._lines[0].h,
       firstLineText: p._lines[0].text,
       conf: Math.round(p._lines.reduce((s, l) => s + l.conf, 0) / lineCount),
-    };
-  });
+      _sortY: p._lines[0]._sortY,
+      _sortX: p._lines[0]._sortX,
+    });
+  }
+
+  blocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
+  const cleanBlocks = blocks.map(({ _sortY, _sortX, ...pub }) => pub);
 
   const combinedHs = [...bodyLineFontHs, ...tableLineFontHs].sort((a, b) => a - b);
   bodyLineFontHs.sort((a, b) => a - b);
@@ -1652,9 +1728,8 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       ? Number(tableLineFontHs[Math.floor(tableLineFontHs.length / 2)].toFixed(5))
       : null;
 
-  const fullText = blocks.map((b) => b.text).join('\n');
+  const fullText = cleanBlocks.map((b) => b.text).join('\n');
 
-  // Top crisp alphabetic words for client-side visual template font auto-detection
   wordCandidates.sort((a, b) => b._score - a._score);
   const seenWordTexts = new Set();
   const sampleWords = [];
@@ -1672,7 +1747,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     pageBodyFontH,
     pageTableFontH,
     tableDetected: vLines.length >= 2 && hLines.length >= 2,
-    blocks,
+    blocks: cleanBlocks,
     sampleWords,
     fullText,
   };
@@ -1701,14 +1776,13 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
   const imgPath = path.join(workDir, 'page.png');
 
   try {
-    // Pre-process for crisp OCR & table-line detection:
-    // linear(1.38, -62) washes light gray watermarks (Garuda / "panrb", luma 200-245) cleanly to pure white
-    // while keeping printed dark text & thin table borders razor-sharp for Tesseract!
+    // Gentle OCR preprocessing: softly fades light gray watermarks (luma > 220) to white
+    // WITHOUT breaking thin 8pt table strokes or small digits ("1", "2", "3", "ALOKASI CPNS")!
     const pngBuf = await sharp(imageBuffer, { failOn: 'none' })
       .flatten({ background: '#ffffff' })
       .greyscale()
-      .linear(1.38, -62)
-      .sharpen({ sigma: 0.7 })
+      .linear(1.12, -16)
+      .sharpen({ sigma: 0.5 })
       .png({ compressionLevel: 3 })
       .toBuffer();
     await fsp.writeFile(imgPath, pngBuf);
@@ -2057,7 +2131,7 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         : Math.max(textBoxH, Number(ann.bgH || 0));
 
       if (ann.bgColor && ann.bgColor !== 'transparent') {
-        const bgPad = isTableCell ? 0 : 0.002;
+        const bgPad = isTableCell ? 0 : 0.0008;
         const bgRect = mapRect(
           Math.max(0, clamp01(ann.cellX ?? ann.x) - bgPad),
           Math.max(0, clamp01(ann.cellY ?? ann.y) - bgPad),
