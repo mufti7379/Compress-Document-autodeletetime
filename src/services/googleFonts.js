@@ -1,3 +1,4 @@
+const fs = require('fs');
 const fsp = require('fs').promises;
 const path = require('path');
 const os = require('os');
@@ -7,6 +8,51 @@ const CACHE_DIR = path.join(os.tmpdir(), 'kompress-gfonts');
 const memoryCache = new Map(); // cacheKey -> Buffer | null
 
 const BUILTIN_FONTS = new Set(['helvetica', 'times', 'courier', 'arial', 'times new roman', 'courier new']);
+
+const BOOKMAN_PATHS = {
+  regular: [
+    '/usr/share/fonts/opentype/urw-base35/URWBookman-Light.otf',
+    '/usr/share/fonts/truetype/urw-base35/URWBookman-Light.ttf',
+    'C:\\Windows\\Fonts\\BOOKOS.TTF',
+    'C:\\Windows\\Fonts\\bookos.ttf',
+  ],
+  bold: [
+    '/usr/share/fonts/opentype/urw-base35/URWBookman-Demi.otf',
+    '/usr/share/fonts/truetype/urw-base35/URWBookman-Demi.ttf',
+    'C:\\Windows\\Fonts\\BOOKOSB.TTF',
+    'C:\\Windows\\Fonts\\bookosb.ttf',
+  ],
+  italic: [
+    '/usr/share/fonts/opentype/urw-base35/URWBookman-LightItalic.otf',
+    '/usr/share/fonts/truetype/urw-base35/URWBookman-LightItalic.ttf',
+    'C:\\Windows\\Fonts\\BOOKOSI.TTF',
+    'C:\\Windows\\Fonts\\bookosi.ttf',
+  ],
+  boldItalic: [
+    '/usr/share/fonts/opentype/urw-base35/URWBookman-DemiItalic.otf',
+    '/usr/share/fonts/truetype/urw-base35/URWBookman-DemiItalic.ttf',
+    'C:\\Windows\\Fonts\\BOOKOSBI.TTF',
+    'C:\\Windows\\Fonts\\bookosbi.ttf',
+  ],
+};
+
+function isBookmanFamily(name) {
+  const lower = String(name || '').trim().toLowerCase();
+  return lower === 'bookman old style' || lower === 'bookman' || lower === 'urw bookman';
+}
+
+function findLocalBookmanFontPath({ bold = false, italic = false } = {}) {
+  const variant = bold && italic ? 'boldItalic' : bold ? 'bold' : italic ? 'italic' : 'regular';
+  const candidates = [...(BOOKMAN_PATHS[variant] || []), ...BOOKMAN_PATHS.regular];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // Ignore permission/fs errors
+    }
+  }
+  return null;
+}
 
 function sanitizeFontFamily(name) {
   return String(name || '')
@@ -79,6 +125,25 @@ async function fetchGoogleFontTtf(familyName, { bold = false, italic = false } =
     return memoryCache.get(key);
   }
 
+  // Bookman Old Style (standard Indonesian government/legal SK font):
+  // Prefer local URW Bookman / Windows BOOKOS.TTF, otherwise fall back to Libre Baskerville on Google Fonts!
+  let fetchFamily = family;
+  if (isBookmanFamily(family)) {
+    const localPath = findLocalBookmanFontPath({ bold, italic });
+    if (localPath) {
+      try {
+        const localBuf = await fsp.readFile(localPath);
+        if (isValidTtfOrOtf(localBuf)) {
+          memoryCache.set(key, localBuf);
+          return localBuf;
+        }
+      } catch {
+        // Fall through to Google Fonts fallback
+      }
+    }
+    fetchFamily = 'Libre Baskerville';
+  }
+
   const hash = crypto.createHash('sha1').update(key).digest('hex').slice(0, 16);
   const diskPath = path.join(CACHE_DIR, `${hash}.ttf`);
 
@@ -94,7 +159,7 @@ async function fetchGoogleFontTtf(familyName, { bold = false, italic = false } =
   }
 
   try {
-    const ttfUrl = await fetchCssTtfUrl(family, { bold, italic });
+    const ttfUrl = await fetchCssTtfUrl(fetchFamily, { bold, italic });
     if (!ttfUrl) {
       memoryCache.set(key, null);
       return null;
@@ -128,5 +193,7 @@ async function fetchGoogleFontTtf(familyName, { bold = false, italic = false } =
 module.exports = {
   sanitizeFontFamily,
   isBuiltinFont,
+  isBookmanFamily,
+  findLocalBookmanFontPath,
   fetchGoogleFontTtf,
 };

@@ -1045,8 +1045,8 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
       const avgH =
         cur.heights.reduce((s, v) => s + v, 0) / Math.max(1, cur.heights.length);
       const gap = w.left - cur.right;
-      // Split across wide table column gaps so table cells stay individually editable
-      const maxInlineGap = Math.max(14, avgH * 1.35);
+      // Keep justified paragraph lines intact (1.0x–2.5x gaps), while still splitting wide table columns
+      const maxInlineGap = Math.max(24, avgH * 2.65);
 
       if (gap <= maxInlineGap) {
         cur.words.push(w);
@@ -1266,6 +1266,7 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
     let famKey = 'helvetica';
     if (
       lower === 'times' ||
+      lower.includes('bookman') ||
       lower.includes('serif') ||
       lower.includes('times') ||
       lower.includes('garamond') ||
@@ -1273,7 +1274,9 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
       lower.includes('merriweather') ||
       lower.includes('playfair') ||
       lower.includes('baskerville') ||
-      lower.includes('crimson')
+      lower.includes('crimson') ||
+      lower.includes('domine') ||
+      lower.includes('bitter')
     ) {
       famKey = 'times';
     } else if (lower === 'courier' || lower.includes('mono') || lower.includes('code') || lower.includes('courier')) {

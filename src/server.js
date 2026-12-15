@@ -23,6 +23,7 @@ const { createAiDocumentRouter } = require('./routes/aiDocument');
 const { createAuthRouter } = require('./routes/auth');
 const { createBillingRouter } = require('./routes/billing');
 const { createAdminRouter } = require('./routes/admin');
+const googleFonts = require('./services/googleFonts');
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -133,6 +134,19 @@ function createApp(options = {}) {
       },
     })
   );
+
+  // Serve system URW Bookman / Bookman Old Style font (exact Indonesian SK/UU standard font)
+  app.get('/vendor/fonts/bookman/:variant', (req, res) => {
+    const v = String(req.params.variant || 'regular').toLowerCase();
+    const bold = v === 'bold' || v === 'bold-italic';
+    const italic = v === 'italic' || v === 'bold-italic';
+    const fontPath = googleFonts.findLocalBookmanFontPath({ bold, italic });
+    if (!fontPath) return res.status(404).end();
+    const isOtf = fontPath.toLowerCase().endsWith('.otf');
+    res.setHeader('Content-Type', isOtf ? 'font/otf' : 'font/ttf');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    return res.sendFile(fontPath);
+  });
 
   // Self-hosted PDF.js for instant client-side rendering in /editor (zero external CDN needed)
   app.use(

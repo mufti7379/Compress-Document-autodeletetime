@@ -18,6 +18,7 @@ const FONT_CSS_MAP = {
   helvetica: 'Helvetica, Arial, sans-serif',
   times: '"Times New Roman", Times, Georgia, serif',
   courier: '"Courier New", Courier, monospace',
+  'bookman old style': '"Bookman Old Style", "URW Bookman", "Libre Baskerville", Georgia, serif',
 };
 
 const loadedGoogleFonts = new Set();
@@ -31,7 +32,7 @@ function getFontCss(family) {
   const lower = String(family).toLowerCase();
   if (FONT_CSS_MAP[lower]) return FONT_CSS_MAP[lower];
   const safe = String(family).replace(/["\\]/g, '');
-  const fallback = /serif|garamond|lora|merriweather|playfair|baskerville|crimson|cinzel/i.test(safe)
+  const fallback = /bookman|serif|garamond|lora|merriweather|playfair|baskerville|crimson|cinzel|domine|bitter/i.test(safe)
     ? 'Georgia, serif'
     : /mono|code/i.test(safe)
     ? 'monospace'
@@ -45,6 +46,22 @@ async function ensureGoogleFontLoaded(family) {
   const clean = String(family || '').trim().replace(/[^a-zA-Z0-9\s-]/g, '').replace(/\s+/g, ' ');
   if (!clean || isBuiltinFontKey(clean)) return true;
   if (loadedGoogleFonts.has(clean)) return true;
+
+  // Bookman Old Style is loaded via @font-face (/vendor/fonts/bookman/*) with Libre Baskerville fallback
+  if (clean.toLowerCase() === 'bookman old style') {
+    try {
+      await Promise.allSettled([
+        document.fonts.load('400 16px "Bookman Old Style"'),
+        document.fonts.load('700 16px "Bookman Old Style"'),
+      ]);
+      // Also preload Libre Baskerville silently in case system lacks Bookman
+      ensureGoogleFontLoaded('Libre Baskerville').catch(() => {});
+      loadedGoogleFonts.add(clean);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   const encoded = encodeURIComponent(clean).replace(/%20/g, '+');
   const linkId = `gfont-${clean.toLowerCase().replace(/\s+/g, '-')}`;
@@ -96,9 +113,314 @@ async function promptCustomGoogleFont() {
 
 function detectPdfFontFamily(fontStyleName = '') {
   const s = String(fontStyleName || '').toLowerCase();
+  if (s.includes('bookman') || s.includes('bookos')) return 'Bookman Old Style';
+  if (s.includes('baskerville')) return 'Libre Baskerville';
+  if (s.includes('garamond')) return 'EB Garamond';
   if (s.includes('courier') || s.includes('mono') || s.includes('consolas')) return 'courier';
-  if (s.includes('times') || s.includes('serif') || s.includes('georgia') || s.includes('cambria')) return 'times';
+  if (s.includes('times') || s.includes('serif') || s.includes('georgia') || s.includes('cambria') || s.includes('caladea')) return 'times';
   return 'helvetica';
+}
+
+function rgbToHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return `#${c(r)}${c(g)}${c(b)}`;
+}
+
+/**
+ * Sample pixels directly from the rendered PDF canvas around a text block
+ * to preserve original paper background, ink color, boldness, tight ink bounds,
+ * and Serif vs Sans-Serif visual characteristics.
+ */
+function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '') {
+  const fallback = {
+    bgColor: '#ffffff',
+    inkColor: '#18181b',
+    isBold: false,
+    serifRatio: 1.0,
+    charAspect: 0.52,
+    tightTopPx: null,
+    tightBottomPx: null,
+    tightLeftPx: null,
+    tightRightPx: null,
+    valid: false,
+  };
+  if (!els.pdfCanvas || !els.pdfCanvas.width || !els.pdfCanvas.height) return fallback;
+
+  const cw = els.pdfCanvas.width;
+  const ch = els.pdfCanvas.height;
+  const x0 = Math.max(0, Math.floor(nx * cw) - 2);
+  const y0 = Math.max(0, Math.floor(ny * ch) - 2);
+  const x1 = Math.min(cw, Math.ceil((nx + nw) * cw) + 2);
+  const y1 = Math.min(ch, Math.ceil((ny + nh) * ch) + 2);
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w < 6 || h < 6) return fallback;
+
+  let imgData;
+  try {
+    const ctx = els.pdfCanvas.getContext('2d', { willReadFrequently: true });
+    imgData = ctx.getImageData(x0, y0, w, h).data;
+  } catch {
+    return fallback;
+  }
+
+  // 1. Estimate paper background color from bright pixels (especially border rows/cols)
+  let bgR = 0; let bgG = 0; let bgB = 0; let bgCnt = 0;
+  let minLuma = 255;
+  for (let py = 0; py < h; py += 1) {
+    for (let px = 0; px < w; px += 1) {
+      const idx = (py * w + px) * 4;
+      const r = imgData[idx];
+      const g = imgData[idx + 1];
+      const b = imgData[idx + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma < minLuma) minLuma = luma;
+      const isEdge = py <= 1 || py >= h - 2 || px <= 1 || px >= w - 2;
+      if (luma > 200 && (isEdge || luma > 225)) {
+        bgR += r; bgG += g; bgB += b; bgCnt += 1;
+      }
+    }
+  }
+  const avgBgR = bgCnt > 0 ? bgR / bgCnt : 255;
+  const avgBgG = bgCnt > 0 ? bgG / bgCnt : 255;
+  const avgBgB = bgCnt > 0 ? bgB / bgCnt : 255;
+  const bgLuma = 0.299 * avgBgR + 0.587 * avgBgG + 0.114 * avgBgB;
+
+  if (bgLuma - minLuma < 28) return fallback;
+  const inkThreshold = bgLuma - Math.max(32, (bgLuma - minLuma) * 0.42);
+  const coreInkThreshold = minLuma + (bgLuma - minLuma) * 0.3;
+
+  // 2. Find tight ink bounding box & sample true ink color
+  let tightTop = h; let tightBottom = -1;
+  let tightLeft = w; let tightRight = -1;
+  let inkR = 0; let inkG = 0; let inkB = 0; let inkColorCnt = 0;
+  let totalInkPx = 0;
+
+  for (let py = 0; py < h; py += 1) {
+    for (let px = 0; px < w; px += 1) {
+      const idx = (py * w + px) * 4;
+      const r = imgData[idx];
+      const g = imgData[idx + 1];
+      const b = imgData[idx + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (luma < inkThreshold) {
+        totalInkPx += 1;
+        if (py < tightTop) tightTop = py;
+        if (py > tightBottom) tightBottom = py;
+        if (px < tightLeft) tightLeft = px;
+        if (px > tightRight) tightRight = px;
+        if (luma <= coreInkThreshold) {
+          inkR += r; inkG += g; inkB += b; inkColorCnt += 1;
+        }
+      }
+    }
+  }
+
+  if (tightBottom <= tightTop || tightRight <= tightLeft) return fallback;
+
+  const tightW = tightRight - tightLeft + 1;
+  const tightH = tightBottom - tightTop + 1;
+
+  // 3. Measure horizontal stroke runs in middle vs baseline/top to detect Bold & Serif feet!
+  const midY0 = tightTop + Math.floor(tightH * 0.38);
+  const midY1 = tightTop + Math.ceil(tightH * 0.62);
+  const footY0 = tightTop + Math.floor(tightH * 0.78);
+  const footY1 = tightBottom;
+
+  let midRunSum = 0; let midRunCnt = 0;
+  let footRunSum = 0; let footRunCnt = 0;
+
+  for (let py = tightTop; py <= tightBottom; py += 1) {
+    const inMid = py >= midY0 && py <= midY1;
+    const inFoot = py >= footY0 && py <= footY1;
+    if (!inMid && !inFoot) continue;
+    let run = 0;
+    for (let px = tightLeft; px <= tightRight + 1; px += 1) {
+      let dark = false;
+      if (px <= tightRight) {
+        const idx = (py * w + px) * 4;
+        const luma = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+        dark = luma < inkThreshold;
+      }
+      if (dark) {
+        run += 1;
+      } else if (run > 0) {
+        // Ignore very wide horizontal bars (underline/table lines)
+        if (run < tightH * 1.4) {
+          if (inMid) { midRunSum += run; midRunCnt += 1; }
+          if (inFoot) { footRunSum += run; footRunCnt += 1; }
+        }
+        run = 0;
+      }
+    }
+  }
+
+  const avgMidStroke = midRunCnt > 0 ? midRunSum / midRunCnt : tightH * 0.11;
+  const avgFootStroke = footRunCnt > 0 ? footRunSum / footRunCnt : avgMidStroke;
+  const serifRatio = avgMidStroke > 0.5 ? avgFootStroke / avgMidStroke : 1.0;
+
+  const inkDensity = totalInkPx / Math.max(1, tightW * tightH);
+  const strokeRatio = avgMidStroke / Math.max(6, tightH);
+  const isBold = strokeRatio > 0.165 || (inkDensity > 0.34 && strokeRatio > 0.13);
+
+  const nonSpaceChars = Math.max(1, String(text || '').replace(/\s+/g, '').length);
+  const charAspect = (tightW / nonSpaceChars) / Math.max(6, tightH);
+
+  // Convert tight bounds back to display CSS pixels (pageWidthPx / pageHeightPx)
+  const scaleXDisp = state.pageWidthPx / Math.max(1, cw);
+  const scaleYDisp = state.pageHeightPx / Math.max(1, ch);
+
+  return {
+    bgColor: rgbToHex(avgBgR, avgBgG, avgBgB),
+    inkColor: inkColorCnt > 0 ? rgbToHex(inkR / inkColorCnt, inkG / inkColorCnt, inkB / inkColorCnt) : '#18181b',
+    isBold,
+    serifRatio,
+    charAspect,
+    tightTopPx: (y0 + tightTop) * scaleYDisp,
+    tightBottomPx: (y0 + tightBottom + 1) * scaleYDisp,
+    tightLeftPx: (x0 + tightLeft) * scaleXDisp,
+    tightRightPx: (x0 + tightRight + 1) * scaleXDisp,
+    valid: true,
+  };
+}
+
+/**
+ * Analyze up to 12 representative OCR blocks on the current scanned page to determine
+ * the document's dominant font family consistently (e.g., Bookman Old Style for Indonesian SK/UU,
+ * Times New Roman for narrow serif, or Helvetica/Arial for sans-serif).
+ */
+function detectPageDominantFont(blocks) {
+  if (!Array.isArray(blocks) || blocks.length === 0) return 'Bookman Old Style';
+  const candidates = blocks
+    .filter((b) => String(b.text || '').trim().length >= 8)
+    .sort((a, b) => String(b.text || '').length - String(a.text || '').length)
+    .slice(0, 12);
+  const sampleSet = candidates.length >= 3 ? candidates : blocks.slice(0, 10);
+
+  const serifRatios = [];
+  const aspects = [];
+  let serifVotes = 0;
+
+  for (const b of sampleSet) {
+    const nx = clamp01(b.x ?? b.nx);
+    const ny = clamp01(b.y ?? b.ny);
+    const nw = Math.max(0.02, Number(b.w ?? b.nw) || 0.05);
+    const nh = Math.max(0.01, Number(b.h ?? b.nh) || 0.018);
+    const st = analyzeCanvasBoxStyle(nx, ny, nw, nh, b.text);
+    if (!st.valid) continue;
+    serifRatios.push(st.serifRatio);
+    if (String(b.text || '').trim().length >= 6) aspects.push(st.charAspect);
+    if (st.serifRatio >= 1.11) serifVotes += 1;
+  }
+
+  if (serifRatios.length === 0) return 'Bookman Old Style';
+  serifRatios.sort((a, b) => a - b);
+  aspects.sort((a, b) => a - b);
+  const medSerif = serifRatios[Math.floor(serifRatios.length / 2)];
+  const medAspect = aspects.length > 0 ? aspects[Math.floor(aspects.length / 2)] : 0.6;
+  const isSerif = serifVotes / serifRatios.length >= 0.42 || medSerif >= 1.12;
+
+  if (isSerif) {
+    // Bookman Old Style has distinctly wider character proportions than Times New Roman
+    return medAspect >= 0.56 ? 'Bookman Old Style' : 'times';
+  }
+  return 'helvetica';
+}
+
+let measureCanvasEl = null;
+function measureTextWidthPx(text, fontFamily, fontSizePx, bold = false, italic = false) {
+  if (!measureCanvasEl) measureCanvasEl = document.createElement('canvas');
+  const ctx = measureCanvasEl.getContext('2d');
+  ctx.font = `${italic ? 'italic ' : ''}${bold ? '700 ' : '400 '}${fontSizePx}px ${getFontCss(fontFamily)}`;
+  return ctx.measureText(String(text || '')).width;
+}
+
+/**
+ * Compute typography that seamlessly matches the original scanned/PDF text block:
+ * - True em-size from tight cap/descender ink height + horizontal width fit
+ * - Exact original paper background & ink color
+ * - Auto-detected font family & bold weight
+ */
+function computeMatchedTypography(blk, pageDominantFont) {
+  const sample = analyzeCanvasBoxStyle(blk.nx, blk.ny, blk.nw, blk.nh, blk.text);
+  const chosenFamily = blk.isOcr
+    ? (pageDominantFont || 'Bookman Old Style')
+    : (blk.fontFamily || pageDominantFont || state.fontFamily || 'helvetica');
+
+  const pageW = Math.max(1, state.pageWidthPx);
+  const pageH = Math.max(1, state.pageHeightPx);
+  const textStr = String(blk.text || '').trim();
+
+  // Determine exact em-size from tight ink height (cap-height vs ascender+descender!)
+  const hasUpperOrTall = /[A-Z0-9bdfhklt()[\]\/]/.test(textStr);
+  const hasDescender = /[gjpqy,;]/.test(textStr);
+  const heightCoverage =
+    hasUpperOrTall && hasDescender ? 0.89 : hasUpperOrTall ? 0.72 : 0.54;
+
+  let fontPx = Math.max(9, blk.fontRatio * pageH);
+  let adjY = blk.ny;
+
+  if (sample.valid && sample.tightBottomPx > sample.tightTopPx) {
+    const tightH = sample.tightBottomPx - sample.tightTopPx;
+    const tightW = sample.tightRightPx - sample.tightLeftPx;
+    const fromInkH = tightH / heightCoverage;
+    // Blend towards ink-derived em-size (prevents tiny OCR text!)
+    fontPx = Math.max(9, Math.min(pageH * 0.09, fromInkH));
+
+    // Fine-tune size against original rendered horizontal width (only for continuous phrases without huge justified gaps)
+    if (textStr.length >= 4 && tightW > 20) {
+      const renderedW = measureTextWidthPx(textStr, chosenFamily, fontPx, sample.isBold, false);
+      if (renderedW > 10) {
+        const ratio = tightW / renderedW;
+        // Clamp correction to sensible typographic bounds so justified lines don't over-inflate
+        if (ratio >= 0.78 && ratio <= 1.24) {
+          fontPx *= ratio;
+        } else if (ratio > 1.24 && ratio <= 1.5) {
+          fontPx *= 1.12;
+        } else if (ratio < 0.78 && ratio >= 0.6) {
+          fontPx *= 0.86;
+        }
+      }
+    }
+
+    // Align top so the rendered glyphs sit directly on top of the original baseline
+    const topPad = fontPx * (hasUpperOrTall ? 0.17 : 0.34);
+    adjY = clamp01((sample.tightTopPx - topPad) / pageH);
+  }
+
+  return {
+    fontFamily: chosenFamily,
+    fontSizeRatio: Math.max(0.009, Math.min(0.085, fontPx / pageH)),
+    bold: blk.isOcr ? sample.isBold : false,
+    color: sample.valid ? sample.inkColor : '#18181b',
+    bgColor: sample.valid ? sample.bgColor : '#ffffff',
+    y: adjY,
+    bgH: Math.max(blk.nh, (fontPx * 1.22) / pageH),
+  };
+}
+
+function syncToolbarFromAnnotation(ann) {
+  if (!ann || ann.type !== 'text') return;
+  if (ann.fontFamily) {
+    state.fontFamily = ann.fontFamily;
+    if (els.fontFamilySelect) {
+      const exists = Array.from(els.fontFamilySelect.options).some(
+        (o) => o.value.toLowerCase() === String(ann.fontFamily).toLowerCase()
+      );
+      if (!exists) addCustomFontOption(ann.fontFamily);
+      els.fontFamilySelect.value = ann.fontFamily;
+    }
+  }
+  state.bold = Boolean(ann.bold);
+  state.italic = Boolean(ann.italic);
+  if (ann.color) {
+    state.color = ann.color;
+    if (els.colorInput) els.colorInput.value = ann.color;
+  }
+  state.textBgWhite = Boolean(ann.bgColor && ann.bgColor !== 'transparent');
+  if (els.boldBtn) els.boldBtn.classList.toggle('active', state.bold);
+  if (els.italicBtn) els.italicBtn.classList.toggle('active', state.italic);
+  if (els.textBgBtn) els.textBgBtn.classList.toggle('active', state.textBgWhite);
 }
 
 const state = {
@@ -130,6 +452,7 @@ const state = {
   // Find across pages & Live OCR boxes cache
   pageTextCache: new Map(),
   ocrBoxesCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> [{ text, x, y, w, h, fontH }]
+  pageFontCache: new Map(), // key: `${sourcePage}:${extraRotate}` -> detected dominant font family
   ocrBusy: false,
   findMatches: [], // [{ pageIdx, count }]
   findCursor: 0,
@@ -416,6 +739,7 @@ async function openPdfFile(file) {
     state.dirty = false;
     state.pageTextCache.clear();
     state.ocrBoxesCache.clear();
+    state.pageFontCache.clear();
     state.findMatches = [];
     if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
     state.history = [cloneSnapshot()];
@@ -495,14 +819,20 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
     let hitBlocks = [];
 
     if (Array.isArray(cachedOcrBlocks) && cachedOcrBlocks.length > 0) {
+      let pageDomFont = state.pageFontCache.get(ocrKey);
+      if (!pageDomFont) {
+        pageDomFont = detectPageDominantFont(cachedOcrBlocks);
+        state.pageFontCache.set(ocrKey, pageDomFont);
+        ensureGoogleFontLoaded(pageDomFont).catch(() => {});
+      }
       hitBlocks = cachedOcrBlocks.map((b) => ({
         text: b.text,
         nx: clamp01(b.x),
         ny: clamp01(b.y),
         nw: Math.min(1 - clamp01(b.x), Math.max(0.018, Number(b.w) || 0.04)),
         nh: Math.min(1 - clamp01(b.y), Math.max(0.012, Number(b.h) || 0.018)),
-        fontRatio: Math.max(0.0085, Math.min(0.08, (Number(b.fontH) || Number(b.h) || 0.016) * 0.9)),
-        fontFamily: state.fontFamily || 'helvetica',
+        fontRatio: Math.max(0.009, Math.min(0.08, (Number(b.fontH) || Number(b.h) || 0.016) * 1.12)),
+        fontFamily: pageDomFont,
         isOcr: true,
       }));
       if (els.ocrBanner) els.ocrBanner.classList.add('hidden');
@@ -624,22 +954,26 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           return;
         }
 
-        // Create a white-backed replacement text annotation right on top of the original/scanned text!
+        // Match original document font, em-size, boldness, ink color & paper background seamlessly!
+        const pageDomFont = ocrKey ? state.pageFontCache.get(ocrKey) : null;
+        const matched = computeMatchedTypography(blk, pageDomFont);
+        ensureGoogleFontLoaded(matched.fontFamily).catch(() => {});
+
         const ann = {
           id: genId(),
           pageId,
           type: 'text',
           x: blk.nx,
-          y: blk.ny,
+          y: matched.y,
           bgW: blk.nw,
-          bgH: blk.nh,
+          bgH: matched.bgH,
           text: blk.text,
-          fontFamily: blk.fontFamily || state.fontFamily || 'helvetica',
-          fontSizeRatio: blk.fontRatio,
-          color: '#0f172a',
-          bold: false,
+          fontFamily: matched.fontFamily,
+          fontSizeRatio: matched.fontSizeRatio,
+          color: matched.color,
+          bold: matched.bold,
           italic: false,
-          bgColor: '#ffffff',
+          bgColor: matched.bgColor,
         };
         state.annotations.push(ann);
         state.selectedId = ann.id;
@@ -727,14 +1061,23 @@ async function runOcrOnCurrentPage() {
     }
 
     state.ocrBoxesCache.set(ocrKey, blocks);
+    const detectedFont = detectPageDominantFont(blocks);
+    state.pageFontCache.set(ocrKey, detectedFont);
+    await ensureGoogleFontLoaded(detectedFont);
     if (data.fullText) {
       state.pageTextCache.set(pageSpec.id, data.fullText);
     }
 
     setActiveTool('edit-text');
     await renderActivePage();
+    const fontLabel =
+      detectedFont === 'times'
+        ? 'Times New Roman'
+        : detectedFont === 'helvetica'
+        ? 'Helvetica / Arial'
+        : detectedFont;
     showToast(
-      `OCR selesai! ${blocks.length} kotak teks terdeteksi — klik tulisan mana saja pada halaman ini untuk langsung mengedit.`,
+      `OCR selesai! ${blocks.length} baris teks terdeteksi (gaya font cocok otomatis: ${fontLabel}).`,
       'success'
     );
   } catch (err) {
@@ -1060,6 +1403,8 @@ function openFloatingTextEditor(ann, { isNew = false } = {}) {
   commitActiveTextEditor();
   state.editingAnnId = ann.id;
   state.selectedId = ann.id;
+  syncToolbarFromAnnotation(ann);
+  if (ann.fontFamily) ensureGoogleFontLoaded(ann.fontFamily).catch(() => {});
   renderAnnotations();
   syncUiState();
 
