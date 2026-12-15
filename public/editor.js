@@ -222,8 +222,10 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
     return fallback;
   }
 
-  // 1. Estimate paper background color from the BRIGHTEST border pixels (immune to letter anti-aliasing!)
-  const brightPixels = [];
+  // 1. Estimate true paper/header background color using Perimeter Median (NOT brightest 30%!),
+  //    so slightly gray scanned pages, halftone gray table headers, and colored banners blend 100% invisibly!
+  const edgePixels = [];
+  const allLumas = [];
   let minLuma = 255;
   for (let py = 0; py < h; py += 1) {
     for (let px = 0; px < w; px += 1) {
@@ -233,31 +235,51 @@ function analyzeCanvasBoxStyle(nx, ny, nw, nh, text = '', targetCanvas = null) {
       const b = imgData[idx + 2];
       const luma = 0.299 * r + 0.587 * g + 0.114 * b;
       if (luma < minLuma) minLuma = luma;
-      const isEdge = py <= 1 || py >= h - 2 || px <= 1 || px >= w - 2;
-      if (luma > 205 && (isEdge || luma > 235)) {
-        brightPixels.push({ r, g, b, luma });
+      const isEdge = py <= 2 || py >= h - 3 || px <= 2 || px >= w - 3;
+      if (isEdge) {
+        edgePixels.push({ r, g, b, luma });
       }
+      if (((py + px) & 1) === 0) allLumas.push(luma);
     }
   }
+
   let avgBgR = 255; let avgBgG = 255; let avgBgB = 255;
-  if (brightPixels.length > 0) {
-    brightPixels.sort((a, b) => b.luma - a.luma);
-    const topCount = Math.max(1, Math.ceil(brightPixels.length * 0.3));
-    let sr = 0; let sg = 0; let sb = 0;
-    for (let i = 0; i < topCount; i += 1) {
-      sr += brightPixels[i].r;
-      sg += brightPixels[i].g;
-      sb += brightPixels[i].b;
+  const edgeLumas = edgePixels.map((p) => p.luma).sort((a, b) => a - b);
+  const refPool = edgeLumas.length >= 16 ? edgeLumas : allLumas.sort((a, b) => a - b);
+  if (refPool.length > 0) {
+    // 75th percentile represents clean paper/shading (immune to dark text & table border strokes)
+    const p75Luma = refPool[Math.min(refPool.length - 1, Math.floor(refPool.length * 0.75))];
+    const bgCutoff = Math.max(105, p75Luma - 42);
+    let bgCandidates = edgePixels.filter((p) => p.luma >= bgCutoff);
+    if (bgCandidates.length < 12) {
+      bgCandidates = [];
+      for (let py = 0; py < h; py += 2) {
+        for (let px = 0; px < w; px += 2) {
+          const idx = (py * w + px) * 4;
+          const r = imgData[idx];
+          const g = imgData[idx + 1];
+          const b = imgData[idx + 2];
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (luma >= bgCutoff) bgCandidates.push({ r, g, b, luma });
+        }
+      }
     }
-    avgBgR = sr / topCount;
-    avgBgG = sg / topCount;
-    avgBgB = sb / topCount;
+    if (bgCandidates.length > 0) {
+      // Median RGB of background pixels reproduces exact perceived gray/tinted halftone shade!
+      const rs = bgCandidates.map((p) => p.r).sort((a, b) => a - b);
+      const gs = bgCandidates.map((p) => p.g).sort((a, b) => a - b);
+      const bs = bgCandidates.map((p) => p.b).sort((a, b) => a - b);
+      const mid = Math.floor(bgCandidates.length / 2);
+      avgBgR = rs[mid];
+      avgBgG = gs[mid];
+      avgBgB = bs[mid];
+    }
   }
   const bgLuma = 0.299 * avgBgR + 0.587 * avgBgG + 0.114 * avgBgB;
   const bgChroma = Math.max(avgBgR, avgBgG, avgBgB) - Math.min(avgBgR, avgBgG, avgBgB);
-  // Snap near-pure white paper cleanly to #ffffff so no faint gray patch ever appears!
+  // Only snap truly pure white digital paper (>= 250) to #ffffff; preserve gray/cream/shaded headers exactly!
   const finalBgColor =
-    bgLuma >= 240 && bgChroma <= 10 ? '#ffffff' : rgbToHex(avgBgR, avgBgG, avgBgB);
+    bgLuma >= 250 && bgChroma <= 6 ? '#ffffff' : rgbToHex(avgBgR, avgBgG, avgBgB);
 
   if (bgLuma - minLuma < 28) return fallback;
   // Inclusive threshold preserves top/bottom anti-aliased cap edges so detected font size isn't shrunk

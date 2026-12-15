@@ -1610,9 +1610,10 @@ function cleanOcrBlockText(rawText, { inTable = false } = {}) {
   // Remove stray isolated non-text noise tokens ("»", "«", "~", "^", "_")
   t = t.replace(/(?:^|\s)[»«~^_]+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
 
-  // Fix education degree codes & common Indonesian uppercase I/1/]/l confusions
+  // Fix education degree codes & common Indonesian uppercase I/1/]/l/8 confusions
   t = t
-    .replace(/\bS-[IlL!\]\[]\b/g, 'S-1')
+    .replace(/\b[S8]-[IlL!\]\[]\b/g, 'S-1')
+    .replace(/\b8-1\b/g, 'S-1')
     .replace(/\bS-[IlL!\]\[]\s+(?=[A-Z])/g, 'S-1 ')
     .replace(/\bD-(?:II[\]\[!1l]|Ill|IlI|lII|HIT|II\|)\b/g, 'D-III')
     .replace(/\bD-1V\b/g, 'D-IV')
