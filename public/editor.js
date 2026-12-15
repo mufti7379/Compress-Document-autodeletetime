@@ -1968,8 +1968,8 @@ async function scanPageOcrData(pageSpec) {
   const pdfPage = await state.pdfDoc.getPage(pageSpec.sourcePage);
   const totalRot = ((pdfPage.rotate || 0) + (pageSpec.extraRotate || 0)) % 360;
   const baseVp = pdfPage.getViewport({ scale: 1, rotation: totalRot });
-  // ~250–260 DPI for razor-sharp recognition of small 8pt table fonts!
-  const ocrScale = Math.min(3.2, Math.max(2.3, 2050 / Math.max(1, baseVp.width)));
+  // ~275–300 DPI for ultra-crisp LSTM recognition of small 8pt table text & digits!
+  const ocrScale = Math.min(3.8, Math.max(2.6, 2280 / Math.max(1, baseVp.width)));
   const ocrVp = pdfPage.getViewport({ scale: ocrScale, rotation: totalRot });
 
   const offCanvas = document.createElement('canvas');
@@ -3093,6 +3093,12 @@ function mountFloatingTextEditorDom(ann) {
 
   const bar = document.createElement('div');
   bar.className = 'ed-float-bar';
+  bar.title = 'Tahan & geser bar ini untuk memindahkan kotak teks';
+
+  const dragGrip = document.createElement('span');
+  dragGrip.className = 'ed-float-drag-grip';
+  dragGrip.textContent = '✥';
+  dragGrip.title = 'Tahan & geser untuk memindahkan posisi kotak teks (lurus otomatis dengan paragraf lain)';
 
   const okBtn = document.createElement('button');
   okBtn.type = 'button';
@@ -3155,7 +3161,107 @@ function mountFloatingTextEditorDom(ann) {
   delBtn.textContent = '🗑';
   delBtn.title = 'Hapus teks';
 
-  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, alignBtn, rotLeftBtn, rotValBtn, rotRightBtn, delBtn);
+  bar.append(dragGrip, okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, alignBtn, rotLeftBtn, rotValBtn, rotRightBtn, delBtn);
+
+  // Make the floating editor bar draggable (mouse + touch) with Smart Magnetic Snap & cm ruler highlight!
+  const startFloatDrag = (startEvt) => {
+    // Do not hijack clicks on buttons or select dropdown inside the bar
+    if (startEvt.target && startEvt.target.closest('button, select, input')) return;
+    startEvt.preventDefault();
+    startEvt.stopPropagation();
+
+    const pt0 = startEvt.touches ? startEvt.touches[0] : startEvt;
+    const startX = pt0.clientX;
+    const startY = pt0.clientY;
+    const origX = ann.x;
+    const origY = ann.y;
+    const boxW = ann.bgW || wrap.offsetWidth / Math.max(1, state.pageWidthPx);
+    const boxH = ann.bgH || wrap.offsetHeight / Math.max(1, state.pageHeightPx);
+    const { vTargets, hTargets } = collectPageSnapTargets(ann.id);
+    const tolX = 7 / Math.max(200, state.pageWidthPx);
+    const tolY = 6 / Math.max(200, state.pageHeightPx);
+
+    const onMove = (ev) => {
+      const pt = ev.touches ? ev.touches[0] : ev;
+      const rect = els.overlayLayer.getBoundingClientRect();
+      const dx = (pt.clientX - startX) / Math.max(1, rect.width);
+      const dy = (pt.clientY - startY) / Math.max(1, rect.height);
+
+      const maxX = Math.max(0, 1 - Math.min(0.95, boxW));
+      const maxY = Math.max(0, 1 - Math.min(0.95, boxH));
+      let nx = Math.max(0, Math.min(maxX, origX + dx));
+      let ny = Math.max(0, Math.min(maxY, origY + dy));
+
+      const vGuides = [];
+      const hGuides = [];
+      let snapNote = '';
+      if (!ev.altKey) {
+        let bestDx = tolX + 1;
+        let snapX = nx;
+        let snapV = null;
+        for (const t of vTargets) {
+          const dLeft = Math.abs(nx - t.x);
+          if (dLeft <= tolX && dLeft < bestDx) { bestDx = dLeft; snapX = t.x; snapV = t.x; snapNote = t.label; }
+          const dRight = Math.abs(nx + boxW - t.x);
+          if (dRight <= tolX && dRight < bestDx) { bestDx = dRight; snapX = t.x - boxW; snapV = t.x; snapNote = t.label; }
+          const dMid = Math.abs(nx + boxW / 2 - t.x);
+          if (dMid <= tolX && dMid < bestDx) { bestDx = dMid; snapX = t.x - boxW / 2; snapV = t.x; snapNote = t.label; }
+        }
+        if (snapV !== null) {
+          nx = Math.max(0, Math.min(maxX, snapX));
+          vGuides.push(snapV);
+        }
+        let bestDy = tolY + 1;
+        let snapY = ny;
+        let snapH = null;
+        for (const t of hTargets) {
+          const dTop = Math.abs(ny - t.y);
+          if (dTop <= tolY && dTop < bestDy) { bestDy = dTop; snapY = t.y; snapH = t.y; }
+        }
+        if (snapH !== null) {
+          ny = Math.max(0, Math.min(maxY, snapY));
+          hGuides.push(snapH);
+        }
+      }
+
+      ann.x = nx;
+      ann.y = ny;
+      if (ann.inTable) {
+        ann.cellX = nx;
+        ann.cellY = ny;
+      }
+      wrap.style.left = `${Math.min(78, ann.x * 100)}%`;
+      wrap.style.top = `${Math.max(0, ann.y * 100 - 4)}%`;
+
+      const cmX = (ann.x * state.pageWidthCm).toFixed(1);
+      const cmY = (ann.y * state.pageHeightCm).toFixed(1);
+      showSnapGuides({
+        vGuides,
+        hGuides,
+        pillText: `X: ${cmX} cm · Y: ${cmY} cm${snapNote ? ` · ${snapNote}` : ''}`,
+        pillX: ann.x + boxW / 2,
+        pillY: ann.y,
+      });
+      renderRulers(ann);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('touchmove', onMove);
+      window.removeEventListener('touchend', onUp);
+      clearSnapGuides();
+      scheduleAutosave(400);
+      ta.focus();
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('touchmove', onMove, { passive: false });
+    window.addEventListener('touchend', onUp);
+  };
+  bar.addEventListener('mousedown', startFloatDrag);
+  bar.addEventListener('touchstart', startFloatDrag, { passive: false });
 
   const ta = document.createElement('textarea');
   ta.className = 'ed-float-textarea';
@@ -3301,13 +3407,14 @@ function selectAnnotationInPlace(ann, el) {
 }
 
 function onAnnMouseDown(e, ann, el) {
-  // Allow dragging text boxes in BOTH Edit-Text mode (drag >= 5px moves, quick click edits!) AND Select/Text mode!
+  // Allow dragging ALL boxes (text, rect, whiteout, highlight, signature, image) in Select, Edit-Text, and Text modes!
   const canDragHere =
     state.activeTool === 'select' ||
     state.activeTool === 'text' ||
-    (state.activeTool === 'edit-text' && ann.type === 'text');
+    state.activeTool === 'edit-text';
   if (!canDragHere) return;
-  if (e.button !== 0) return;
+  if (e.button !== undefined && e.button !== 0) return;
+  e.preventDefault();
   e.stopPropagation();
 
   if (state.editingAnnId && state.editingAnnId !== ann.id) {

@@ -929,6 +929,27 @@ body {
   border-radius: 7px;
   width: fit-content;
   box-shadow: 0 4px 14px rgba(15, 23, 42, 0.28);
+  cursor: move;
+  user-select: none;
+}
+
+.ed-float-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e2e8f0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: grab;
+}
+
+.ed-float-drag-grip:active {
+  cursor: grabbing;
+  background: var(--ed-primary);
+  color: #fff;
 }
 
 .ed-float-bar button {
@@ -1014,6 +1035,8 @@ body {
   min-height: 14px;
   font-family: Helvetica, Arial, sans-serif;
   border-radius: 2px;
+  user-select: none;
+  cursor: move;
 }
 
 .ed-ann-text.is-converted:hover {

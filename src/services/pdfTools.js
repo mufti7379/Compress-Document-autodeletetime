@@ -1257,6 +1257,142 @@ function findEnclosingTableCell(cx, cy, vLines, hLines) {
  * with normalized 0..1 coordinates so scanned PDFs (both paragraphs & dense tables)
  * can be edited cleanly without breaking table borders or mixing columns!
  */
+/**
+ * Remove detected table grid lines from a temporary grayscale copy fed to Tesseract ONLY.
+ * Prevents table borders from touching letters/digits (e.g. "D-III" -> "D-II]", "GIGI" -> "GIG]",
+ * "UNIT" -> "NIT", "1" -> "|"), dramatically boosting OCR accuracy on dense tables!
+ */
+async function eraseTableBordersForOcr(grayPngBuf, gridLines) {
+  if (!gridLines || (gridLines.vLines.length < 2 && gridLines.hLines.length < 2)) {
+    return grayPngBuf;
+  }
+  try {
+    const { data, info } = await sharp(grayPngBuf, { failOn: 'none' })
+      .greyscale()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const w = info.width;
+    const h = info.height;
+    const buf = Buffer.from(data);
+
+    // Erase horizontal table borders (±2px vertically)
+    for (const hl of gridLines.hLines || []) {
+      const xStart = Math.max(0, Math.floor(hl.x1) - 1);
+      const xEnd = Math.min(w - 1, Math.ceil(hl.x2) + 1);
+      for (let x = xStart; x <= xEnd; x += 1) {
+        const cy = Math.round(lineYAt(hl, x));
+        for (let dy = -2; dy <= 2; dy += 1) {
+          const yy = cy + dy;
+          if (yy >= 0 && yy < h) buf[yy * w + x] = 255;
+        }
+      }
+    }
+
+    // Erase vertical table borders (±2px horizontally)
+    for (const vl of gridLines.vLines || []) {
+      const yStart = Math.max(0, Math.floor(vl.y1) - 1);
+      const yEnd = Math.min(h - 1, Math.ceil(vl.y2) + 1);
+      for (let y = yStart; y <= yEnd; y += 1) {
+        const cx = Math.round(lineXAt(vl, y));
+        for (let dx = -2; dx <= 2; dx += 1) {
+          const xx = cx + dx;
+          if (xx >= 0 && xx < w) buf[y * w + xx] = 255;
+        }
+      }
+    }
+
+    return await sharp(buf, { raw: { width: w, height: h, channels: 1 } })
+      .png({ compressionLevel: 3 })
+      .toBuffer();
+  } catch {
+    return grayPngBuf;
+  }
+}
+
+/**
+ * Fix high-frequency Indonesian / official-document OCR character confusions without altering valid text.
+ */
+function cleanOcrBlockText(rawText, { inTable = false } = {}) {
+  let t = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+
+  // Remove stray isolated non-text noise tokens ("»", "«", "~", "^", "_")
+  t = t.replace(/(?:^|\s)[»«~^_]+(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+
+  // Fix education degree codes & common Indonesian uppercase I/1/]/l confusions
+  t = t
+    .replace(/\bS-[IlL!\]\[]\b/g, 'S-1')
+    .replace(/\bS-[IlL!\]\[]\s+(?=[A-Z])/g, 'S-1 ')
+    .replace(/\bD-(?:II[\]\[!1l]|Ill|IlI|lII|HIT|II\|)\b/g, 'D-III')
+    .replace(/\bD-1V\b/g, 'D-IV')
+    .replace(/\bGIG[\]\[!1l]\b/g, 'GIGI')
+    .replace(/\bHalaman\s+[|Il!\]\[]\s+dari\b/gi, 'Halaman 1 dari')
+    .replace(/([A-Z]{2,})[\]\[](?=\s|$|[.,;:])/g, '$1I');
+
+  // Clean spacing around punctuation & table pipe separators
+  t = t
+    .replace(/\s+([,.;:)])/g, '$1')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s*\|\s*/g, inTable ? ' | ' : ' | ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return t;
+}
+
+/**
+ * In narrow numeric table columns (e.g. "NO" and "ALOKASI CPNS"), fix single-glyph OCR confusions
+ * ("|" / "I" / "l" -> "1") and mark obviously garbled non-numeric noise as low-confidence so original print stays intact!
+ */
+function normalizeNumericTableColumns(blocks) {
+  const tableBlocks = blocks.filter((b) => b.inTable && Number(b.cellW) > 0 && Number(b.cellW) < 0.14);
+  if (tableBlocks.length < 3) return;
+
+  // Group table cells by column (similar cellX & cellW)
+  const cols = [];
+  for (const b of tableBlocks) {
+    let col = cols.find(
+      (c) => Math.abs(c.x - b.cellX) <= 0.025 && Math.abs(c.w - b.cellW) <= 0.025
+    );
+    if (!col) {
+      col = { x: b.cellX, w: b.cellW, cells: [] };
+      cols.push(col);
+    }
+    col.cells.push(b);
+  }
+
+  for (const col of cols) {
+    if (col.cells.length < 3) continue;
+    col.cells.sort((a, b) => a.y - b.y);
+    // Skip top header row when checking whether column is numeric
+    const dataCells = col.cells.slice(1);
+    const numCount = dataCells.filter((c) => /^\d{1,5}$/.test(c.text.trim())).length;
+    if (numCount / Math.max(1, dataCells.length) < 0.4) continue;
+
+    for (const c of dataCells) {
+      const s = c.text.trim();
+      if (/^\d{1,5}$/.test(s)) continue;
+      // Known single-digit OCR confusions inside numeric column
+      if (/^[|Il!\]\[]$/.test(s)) {
+        c.text = '1';
+        c.conf = Math.max(c.conf || 0, 82);
+      } else if (/^[Oo]$/.test(s)) {
+        c.text = '0';
+        c.conf = Math.max(c.conf || 0, 80);
+      } else if (/^[Zz]$/.test(s)) {
+        c.text = '2';
+        c.conf = Math.max(c.conf || 0, 75);
+      } else if (/^[\d\s]{2,5}$/.test(s) && s.replace(/\s+/g, '').length <= 4) {
+        // e.g. "3 4" -> keep intact or mark low conf if anomalous
+        c.conf = Math.min(c.conf || 50, 45);
+      } else if (!/^[A-Z]$/.test(s)) {
+        // Garbled non-digit ("vw", "to", "nw", "ey", "nN", "i)") in a numeric column -> flag low confidence!
+        c.conf = 25;
+      }
+    }
+  }
+}
+
 function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight = 1414, gridLines = null) {
   const lines = String(tsvText || '').split(/\r?\n/);
   let pageW = Math.max(1, Number(fallbackWidth) || 1000);
@@ -1449,7 +1585,8 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     const tx1 = Math.min(cRight, maxRight + padX);
     const ty1 = Math.min(cBottom, maxBottom + padY);
 
-    const text = lineTexts.join(' ').replace(/-\s+/g, '-').trim();
+    const text = cleanOcrBlockText(lineTexts.join(' ').replace(/-\s+/g, '-'), { inTable: true });
+    if (!text) continue;
     const avgConf = Math.round(confSum / Math.max(1, words.length));
 
     const textWNorm = (tx1 - tx0) / pageW;
@@ -1692,7 +1829,10 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     }
 
     const joiner = p._allCentered ? '\n' : ' ';
-    const text = p._lines.map((l) => l.text).join(joiner).replace(/-\s+/g, '-').trim();
+    const text = cleanOcrBlockText(p._lines.map((l) => l.text).join(joiner).replace(/-\s+/g, '-'), {
+      inTable: false,
+    });
+    if (!text) continue;
 
     let align = 'left';
     if (p._allCentered) {
@@ -1726,6 +1866,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
 
   blocks.sort((a, b) => Math.round(a._sortY / 8) - Math.round(b._sortY / 8) || a._sortX - b._sortX);
   const cleanBlocks = blocks.map(({ _sortY, _sortX, ...pub }) => pub);
+  normalizeNumericTableColumns(cleanBlocks);
 
   const combinedHs = [...bodyLineFontHs, ...tableLineFontHs].sort((a, b) => a - b);
   bodyLineFontHs.sort((a, b) => a - b);
@@ -1792,8 +1933,7 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
   const imgPath = path.join(workDir, 'page.png');
 
   try {
-    // Gentle OCR preprocessing: softly fades light gray watermarks (luma > 220) to white
-    // WITHOUT breaking thin 8pt table strokes or small digits ("1", "2", "3", "ALOKASI CPNS")!
+    // 1. Gentle preprocessing: fade light watermarks softly without breaking 8pt strokes
     const pngBuf = await sharp(imageBuffer, { failOn: 'none' })
       .flatten({ background: '#ffffff' })
       .greyscale()
@@ -1801,17 +1941,34 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
       .sharpen({ sigma: 0.5 })
       .png({ compressionLevel: 3 })
       .toBuffer();
-    await fsp.writeFile(imgPath, pngBuf);
 
-    // Detect skew-tolerant table grid lines in parallel with Tesseract TSV!
-    const [gridLines, tsvResult] = await Promise.all([
-      detectTableGridLines(pngBuf),
-      execFileAsync(
-        engines.bins.tesseract,
-        [imgPath, 'stdout', '-l', lang, '--psm', '3', 'tsv'],
-        { timeout: 90000, maxBuffer: 15 * 1024 * 1024 }
-      ),
-    ]);
+    // 2. Detect skew-tolerant table grid lines FIRST (~20ms)
+    const gridLines = await detectTableGridLines(pngBuf);
+
+    // 3. Erase table borders on a temporary OCR-only copy so borders NEVER touch/corrupt letters or digits!
+    const ocrReadyBuf = await eraseTableBordersForOcr(pngBuf, gridLines);
+    await fsp.writeFile(imgPath, ocrReadyBuf);
+
+    // 4. Run Tesseract LSTM neural engine at 300 DPI with interword spacing preserved
+    const tsvResult = await execFileAsync(
+      engines.bins.tesseract,
+      [
+        imgPath,
+        'stdout',
+        '-l',
+        lang,
+        '--oem',
+        '1',
+        '--psm',
+        '3',
+        '--dpi',
+        '300',
+        '-c',
+        'preserve_interword_spaces=1',
+        'tsv',
+      ],
+      { timeout: 90000, maxBuffer: 15 * 1024 * 1024 }
+    );
 
     const parsed = parseTesseractTsvToBlocks(tsvResult.stdout, imgW, imgH, gridLines);
     return {
