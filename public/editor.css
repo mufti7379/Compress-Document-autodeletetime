@@ -142,6 +142,23 @@ body {
   white-space: nowrap;
 }
 
+.ed-autosave-pill {
+  font-size: 0.7rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ed-autosave-pill.saving {
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+  border-color: rgba(129, 140, 248, 0.4);
+}
+
 .ed-top-btn {
   border: 1px solid #334155;
   background: #1e293b;
@@ -471,6 +488,30 @@ body {
 
 .ed-ocr-cta-all:hover:not(:disabled) {
   background: linear-gradient(135deg, #1e293b, #475569);
+}
+
+/* ==================== AUTOSAVE RESTORE BANNER ==================== */
+.ed-restore-banner {
+  background: linear-gradient(90deg, #ecfdf5 0%, #eef2ff 100%);
+  border-bottom: 1px solid #6ee7b7;
+  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.79rem;
+  color: #064e3b;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.ed-restore-cta {
+  background: linear-gradient(135deg, #059669, #10b981);
+  padding: 5px 12px;
+}
+
+.ed-restore-cta:hover {
+  background: linear-gradient(135deg, #047857, #059669);
 }
 
 .ed-tool-btn.ed-tool-ocr.ocr-ready {

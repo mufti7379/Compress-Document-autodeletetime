@@ -1091,6 +1091,11 @@ const state = {
 const els = {
   docTitle: document.getElementById('edDocTitle'),
   unsavedDot: document.getElementById('edUnsavedDot'),
+  autosaveStatus: document.getElementById('edAutosaveStatus'),
+  restoreBanner: document.getElementById('edRestoreBanner'),
+  restoreBannerText: document.getElementById('edRestoreBannerText'),
+  restoreDraftBtn: document.getElementById('edRestoreDraftBtn'),
+  discardDraftBtn: document.getElementById('edDiscardDraftBtn'),
   pdfFileInput: document.getElementById('edPdfFileInput'),
   imageFileInput: document.getElementById('edImageFileInput'),
   openBtn: document.getElementById('edOpenBtn'),
@@ -1220,6 +1225,236 @@ function pushHistory() {
   state.historyPos = state.history.length - 1;
   state.dirty = true;
   syncUiState();
+  scheduleAutosave();
+}
+
+// ==================== PERSISTENT INDEXEDDB AUTOSAVE (SURVIVES CRASH / OFFLINE / REBOOT) ====================
+const AUTOSAVE_DB_NAME = 'kompress-pro-editor-autosave';
+const AUTOSAVE_DB_VER = 1;
+const AUTOSAVE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+let autosaveDbPromise = null;
+let autosaveTimer = null;
+let currentDraftFileId = null;
+
+function openAutosaveDb() {
+  if (!('indexedDB' in window)) return Promise.resolve(null);
+  if (autosaveDbPromise) return autosaveDbPromise;
+  autosaveDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(AUTOSAVE_DB_NAME, AUTOSAVE_DB_VER);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
+        if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return autosaveDbPromise;
+}
+
+function idbPut(db, storeName, key, value) {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readwrite');
+      tx.objectStore(storeName).put(value, key);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function idbGet(db, storeName, key) {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const req = tx.objectStore(storeName).get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function idbClearAll(db) {
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(['files', 'drafts'], 'readwrite');
+      tx.objectStore('files').clear();
+      tx.objectStore('drafts').clear();
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function setAutosavePill(text, isSaving = false) {
+  if (!els.autosaveStatus) return;
+  if (!text) {
+    els.autosaveStatus.classList.add('hidden');
+    return;
+  }
+  els.autosaveStatus.textContent = text;
+  els.autosaveStatus.classList.toggle('saving', Boolean(isSaving));
+  els.autosaveStatus.classList.remove('hidden');
+}
+
+function formatClockTime(ts) {
+  try {
+    const d = new Date(ts);
+    return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+async function persistDraftFileToDb(file) {
+  if (!file) return;
+  const db = await openAutosaveDb();
+  if (!db) return;
+  const fileId = `f_${Date.now()}_${file.size}`;
+  const ok = await idbPut(db, 'files', 'latest-pdf', {
+    fileId,
+    name: file.name,
+    type: file.type || 'application/pdf',
+    size: file.size,
+    blob: file,
+    savedAt: Date.now(),
+  });
+  if (ok) currentDraftFileId = fileId;
+}
+
+async function saveDraftMetaNow() {
+  if (!state.pdfDoc || !state.originalFile || state.pages.length === 0) return;
+  const db = await openAutosaveDb();
+  if (!db) return;
+
+  if (!currentDraftFileId) {
+    await persistDraftFileToDb(state.originalFile);
+  }
+
+  const now = Date.now();
+  const payload = {
+    fileId: currentDraftFileId,
+    filename: state.filename,
+    savedAt: now,
+    currentPageIdx: state.currentPageIdx,
+    zoom: state.zoom,
+    pages: state.pages,
+    annotations: state.annotations,
+    convertedPages: Array.from(state.convertedPages),
+    ocrBoxes: Array.from(state.ocrBoxesCache.entries()),
+    ocrMeta: Array.from(state.ocrMetaCache.entries()),
+    pageFonts: Array.from(state.pageFontCache.entries()),
+    documentFont: state.documentFont,
+    dirty: state.dirty,
+  };
+
+  const ok = await idbPut(db, 'drafts', 'latest-meta', payload);
+  if (ok) {
+    setAutosavePill(`☁️ Tersimpan lokal ${formatClockTime(now)}`, false);
+  }
+}
+
+function scheduleAutosave(delayMs = 700) {
+  if (!state.pdfDoc || !state.originalFile) return;
+  setAutosavePill('⏳ Menyimpan draft...', true);
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(() => {
+    saveDraftMetaNow().catch(() => {});
+  }, delayMs);
+}
+
+async function clearSavedDraft() {
+  clearTimeout(autosaveTimer);
+  currentDraftFileId = null;
+  const db = await openAutosaveDb();
+  if (db) await idbClearAll(db);
+  if (els.restoreBanner) els.restoreBanner.classList.add('hidden');
+  setAutosavePill('');
+}
+
+let pendingRestoreDraft = null;
+
+async function checkAndPromptSavedDraft() {
+  // Don't prompt if user explicitly opened a PDF via ?open=... URL parameter
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('open')) return;
+
+  const db = await openAutosaveDb();
+  if (!db) return;
+  const [meta, fileRec] = await Promise.all([
+    idbGet(db, 'drafts', 'latest-meta'),
+    idbGet(db, 'files', 'latest-pdf'),
+  ]);
+  if (!meta || !fileRec || !fileRec.blob) return;
+  if (Date.now() - (meta.savedAt || 0) > AUTOSAVE_TTL_MS) {
+    await clearSavedDraft();
+    return;
+  }
+
+  pendingRestoreDraft = { meta, fileRec };
+  if (els.restoreBanner && els.restoreBannerText) {
+    const annCount = Array.isArray(meta.annotations) ? meta.annotations.length : 0;
+    const totalPages = Array.isArray(meta.pages) ? meta.pages.length : 1;
+    const curPg = Math.min(totalPages, (meta.currentPageIdx || 0) + 1);
+    const savedStr = formatClockTime(meta.savedAt);
+    els.restoreBannerText.innerHTML =
+      `<strong>Draft Terakhir Ditemukan:</strong> ${meta.filename || fileRec.name} ` +
+      `(${annCount} elemen · Hal. ${curPg}/${totalPages} · tersimpan pukul ${savedStr}). Lanjutkan editan Anda?`;
+    els.restoreBanner.classList.remove('hidden');
+  }
+}
+
+async function restorePendingDraft() {
+  if (!pendingRestoreDraft) return;
+  const { meta, fileRec } = pendingRestoreDraft;
+  pendingRestoreDraft = null;
+  if (els.restoreBanner) els.restoreBanner.classList.add('hidden');
+
+  try {
+    const restoredFile = new File([fileRec.blob], meta.filename || fileRec.name || 'dokumen.pdf', {
+      type: 'application/pdf',
+    });
+    currentDraftFileId = fileRec.fileId || meta.fileId || `f_${Date.now()}`;
+    await openPdfFile(restoredFile, { skipSaveFileToDb: true });
+
+    if (Array.isArray(meta.pages) && meta.pages.length > 0) {
+      state.pages = meta.pages;
+    }
+    state.annotations = Array.isArray(meta.annotations) ? meta.annotations : [];
+    state.currentPageIdx = Math.max(0, Math.min(state.pages.length - 1, meta.currentPageIdx || 0));
+    if (Number.isFinite(meta.zoom) && meta.zoom >= 0.5 && meta.zoom <= 2.0) {
+      state.zoom = meta.zoom;
+    }
+    state.convertedPages = new Set(Array.isArray(meta.convertedPages) ? meta.convertedPages : []);
+    state.ocrBoxesCache = new Map(Array.isArray(meta.ocrBoxes) ? meta.ocrBoxes : []);
+    state.ocrMetaCache = new Map(Array.isArray(meta.ocrMeta) ? meta.ocrMeta : []);
+    state.pageFontCache = new Map(Array.isArray(meta.pageFonts) ? meta.pageFonts : []);
+    state.documentFont = meta.documentFont || null;
+    state.dirty = Boolean(meta.dirty ?? state.annotations.length > 0);
+    state.history = [cloneSnapshot()];
+    state.historyPos = 0;
+
+    // Preload any Google Fonts used in restored annotations
+    const usedFonts = new Set(state.annotations.filter((a) => a.type === 'text' && a.fontFamily).map((a) => a.fontFamily));
+    await Promise.allSettled(Array.from(usedFonts).map((f) => ensureGoogleFontLoaded(f)));
+
+    await renderThumbnails();
+    await renderActivePage();
+    setAutosavePill(`☁️ Dipulihkan (${formatClockTime(meta.savedAt)})`, false);
+    showToast(`Berhasil memulihkan sesi "${restoredFile.name}" (${state.annotations.length} elemen)!`, 'success');
+  } catch (err) {
+    showToast(`Gagal memulihkan draft: ${err.message || 'Data draft tidak valid.'}`, 'error');
+  }
 }
 
 async function restoreHistory(pos) {
@@ -1233,6 +1468,7 @@ async function restoreHistory(pos) {
   await renderThumbnails();
   await renderActivePage();
   syncUiState();
+  scheduleAutosave();
 }
 
 // ==================== SESSION & PRO STATUS ====================
@@ -1363,12 +1599,14 @@ function setActiveTool(tool) {
 }
 
 // ==================== LOAD & RENDER PDF ====================
-async function openPdfFile(file) {
+async function openPdfFile(file, { skipSaveFileToDb = false } = {}) {
   if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
     showToast('Pilih file berformat PDF (.pdf).', 'error');
     return;
   }
 
+  if (els.restoreBanner) els.restoreBanner.classList.add('hidden');
+  pendingRestoreDraft = null;
   showToast('Membuka dokumen PDF...');
   try {
     const arrBuf = await file.arrayBuffer();
@@ -1405,6 +1643,10 @@ async function openPdfFile(file) {
 
     await fitToWidth();
     await renderThumbnails();
+    if (!skipSaveFileToDb) {
+      currentDraftFileId = null;
+      persistDraftFileToDb(file).then(() => saveDraftMetaNow()).catch(() => {});
+    }
     showToast(`Berhasil membuka ${file.name} (${doc.numPages} halaman).`, 'success');
   } catch (err) {
     console.error(err);
@@ -1824,6 +2066,7 @@ async function runOcrOnCurrentPage() {
 
     setActiveTool('edit-text');
     await renderActivePage();
+    scheduleAutosave(300);
     const fontLabel =
       detectedFont === 'times'
         ? 'Times New Roman'
@@ -3904,6 +4147,7 @@ async function saveEditedPdf() {
 
     state.dirty = false;
     syncUiState();
+    saveDraftMetaNow().catch(() => {});
     showToast(`Berhasil disimpan & diunduh (${saved?.detail || 'PDF siap'})!`, 'success');
   } catch (err) {
     showToast(err.message || 'Gagal menyimpan PDF.', 'error');
@@ -4080,16 +4324,17 @@ els.deletePageBtn.addEventListener('click', async () => {
 });
 
 // Page navigation & Zoom
-els.firstPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = 0; renderActivePage(); });
-els.prevPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx > 0) { state.currentPageIdx -= 1; renderActivePage(); } });
-els.nextPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx < state.pages.length - 1) { state.currentPageIdx += 1; renderActivePage(); } });
-els.lastPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = state.pages.length - 1; renderActivePage(); });
+els.firstPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = 0; renderActivePage(); scheduleAutosave(600); });
+els.prevPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx > 0) { state.currentPageIdx -= 1; renderActivePage(); scheduleAutosave(600); } });
+els.nextPage.addEventListener('click', () => { commitActiveTextEditor(); if (state.currentPageIdx < state.pages.length - 1) { state.currentPageIdx += 1; renderActivePage(); scheduleAutosave(600); } });
+els.lastPage.addEventListener('click', () => { commitActiveTextEditor(); state.currentPageIdx = state.pages.length - 1; renderActivePage(); scheduleAutosave(600); });
 els.pageInput.addEventListener('change', () => {
   commitActiveTextEditor();
   const n = Number.parseInt(els.pageInput.value, 10);
   if (Number.isFinite(n) && n >= 1 && n <= state.pages.length) {
     state.currentPageIdx = n - 1;
     renderActivePage();
+    scheduleAutosave(600);
   }
 });
 
@@ -4151,9 +4396,45 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+if (els.restoreDraftBtn) {
+  els.restoreDraftBtn.addEventListener('click', restorePendingDraft);
+}
+if (els.discardDraftBtn) {
+  els.discardDraftBtn.addEventListener('click', async () => {
+    pendingRestoreDraft = null;
+    await clearSavedDraft();
+    showToast('Draft sementara telah dibuang.');
+  });
+}
+
+// Immediately flush autosave draft if tab goes hidden, page unloads, or network drops
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && state.pdfDoc) {
+    commitActiveTextEditor();
+    saveDraftMetaNow().catch(() => {});
+  }
+});
+window.addEventListener('pagehide', () => {
+  if (state.pdfDoc) {
+    saveDraftMetaNow().catch(() => {});
+  }
+});
+window.addEventListener('offline', () => {
+  if (state.pdfDoc) {
+    saveDraftMetaNow().catch(() => {});
+    showToast('Koneksi internet terputus — tenang, draft editan Anda sudah tersimpan aman di perangkat!', 'success');
+  }
+});
+window.addEventListener('online', () => {
+  if (state.pdfDoc) {
+    showToast('Koneksi internet tersambung kembali! Anda bisa melanjutkan edit atau Simpan PDF.', 'success');
+  }
+});
+
 // Init
 els.textBgBtn.classList.toggle('active', state.textBgWhite);
 setActiveTool('edit-text');
 refreshSession();
 syncUiState();
 maybeOpenFromQueryParam();
+checkAndPromptSavedDraft();

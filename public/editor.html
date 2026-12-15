@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261215-7" />
+  <link rel="stylesheet" href="/editor.css?v=20261215-8" />
 </head>
 <body>
   <div class="ed-app">
@@ -24,7 +24,8 @@
           <span class="ed-brand-text">Kompress <strong>Pro</strong> Editor</span>
         </a>
         <span class="ed-doc-tab" id="edDocTitle">Belum ada dokumen dibuka</span>
-        <span id="edUnsavedDot" class="ed-unsaved hidden" title="Ada perubahan belum disimpan">● Belum disimpan</span>
+        <span id="edUnsavedDot" class="ed-unsaved hidden" title="Ada perubahan belum disimpan ke PDF">● Belum diekspor</span>
+        <span id="edAutosaveStatus" class="ed-autosave-pill hidden" title="Draft tersimpan otomatis di browser (aman jika jaringan putus / perangkat mati)"></span>
       </div>
 
       <div class="ed-title-right">
@@ -252,6 +253,18 @@
       </div>
     </div>
 
+    <!-- Autosave Draft Recovery Banner (Shown automatically when a previous unsaved session exists in IndexedDB) -->
+    <div id="edRestoreBanner" class="ed-restore-banner hidden">
+      <div class="ed-ocr-banner-msg">
+        <span>💾</span>
+        <span id="edRestoreBannerText"><strong>Draft Sesi Sebelumnya Ditemukan:</strong> Anda dapat melanjutkan editan terakhir secara instan.</span>
+      </div>
+      <div class="ed-ocr-banner-actions">
+        <button id="edRestoreDraftBtn" type="button" class="ed-banner-cta ed-restore-cta">↩️ Lanjutkan Editan</button>
+        <button id="edDiscardDraftBtn" type="button" class="ed-mini-btn ed-danger">🗑 Buang Draft</button>
+      </div>
+    </div>
+
     <!-- ==================== MAIN WORKSPACE (THUMBNAILS + CANVAS) ==================== -->
     <div class="ed-body">
       <!-- Left Page Thumbnails Sidebar -->
@@ -391,6 +404,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-12"></script>
+  <script type="module" src="/editor.js?v=20261215-13"></script>
 </body>
 </html>
