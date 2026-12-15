@@ -1167,9 +1167,24 @@ async function detectTableGridLines(imageBuffer) {
       }
     }
 
-    return { width, height, hLines, vLines };
+    // Estimate page skew angle (in CSS clockwise degrees) from long detected horizontal table borders
+    const skewAngles = [];
+    for (const hl of hLines) {
+      const dx = hl.x2 - hl.x1;
+      if (dx >= Math.max(120, width * 0.25)) {
+        const deg = (Math.atan2(hl.y2 - hl.y1, dx) * 180) / Math.PI;
+        if (Math.abs(deg) <= 5) skewAngles.push(deg);
+      }
+    }
+    skewAngles.sort((a, b) => a - b);
+    const skewDeg =
+      skewAngles.length > 0
+        ? Number(skewAngles[Math.floor(skewAngles.length / 2)].toFixed(2))
+        : 0;
+
+    return { width, height, hLines, vLines, skewDeg };
   } catch {
-    return { vLines: [], hLines: [], width: 0, height: 0 };
+    return { vLines: [], hLines: [], width: 0, height: 0, skewDeg: 0 };
   }
 }
 
@@ -1747,6 +1762,7 @@ function parseTesseractTsvToBlocks(tsvText, fallbackWidth = 1000, fallbackHeight
     pageBodyFontH,
     pageTableFontH,
     tableDetected: vLines.length >= 2 && hLines.length >= 2,
+    skewDeg: gridLines && Number.isFinite(gridLines.skewDeg) ? gridLines.skewDeg : 0,
     blocks: cleanBlocks,
     sampleWords,
     fullText,
@@ -1804,6 +1820,7 @@ async function ocrImageBoxes(imageBuffer, options = {}) {
       pageBodyFontH: parsed.pageBodyFontH,
       pageTableFontH: parsed.pageTableFontH,
       tableDetected: parsed.tableDetected,
+      skewDeg: parsed.skewDeg,
       lang,
       blocks: parsed.blocks,
       sampleWords: parsed.sampleWords,
@@ -2068,11 +2085,18 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
       );
       const textColor = parseHexColorRgb(ann.color || '#0f172a', [0.06, 0.09, 0.16]);
       const align = ['center', 'right', 'justify'].includes(ann.align) ? ann.align : 'left';
+      const cssDeg = Math.max(-180, Math.min(180, Number(ann.rotate) || 0));
 
-      // Auto word-wrap inside ann.bgW / ann.cellW (and auto-fit inside table cells so text NEVER overflows borders!)
+      // Keep text neatly inside the visible PDF paper bounds (never clipping off right margin!)
+      const safeX = Math.max(0.015, Math.min(0.95, clamp01(ann.x)));
+      const safeY = Math.max(0.01, Math.min(0.96, clamp01(ann.y)));
+      const availRightW = Math.max(0.08, 0.975 - safeX);
+      const declaredW = Number(ann.cellW || ann.bgW || 0);
       const wrapMaxW =
-        Number(ann.cellW || ann.bgW || 0) > 0.03 && isMultiLineBox
-          ? Math.max(16, Number(ann.cellW || ann.bgW) * dispW - (isTableCell ? 4 : 0))
+        declaredW > 0.03 && isMultiLineBox
+          ? Math.max(16, Math.min(availRightW, declaredW) * dispW - (isTableCell ? 4 : 0))
+          : !isTableCell
+          ? Math.max(32, availRightW * dispW)
           : 0;
 
       const buildWrapped = (sz) => {
@@ -2125,32 +2149,63 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
       const textBoxH = (wrappedEntries.length * lineHeight + (isTableCell ? 1 : 4)) / Math.max(1, dispH);
       const boxW = isTableCell
         ? Math.max(0.015, Number(ann.cellW || ann.bgW || textBoxW))
-        : Math.max(textBoxW, Number(ann.bgW || 0));
+        : Math.min(availRightW, Math.max(textBoxW, Number(ann.bgW || 0)));
       const boxH = isTableCell
         ? Math.max(0.012, Number(ann.cellH || ann.bgH || textBoxH))
-        : Math.max(textBoxH, Number(ann.bgH || 0));
+        : Math.min(Math.max(0.02, 0.985 - safeY), Math.max(textBoxH, Number(ann.bgH || 0)));
+
+      // Rotate any normalized display point around the box center to match CSS transform-origin: center!
+      const boxOriginX = isTableCell ? clamp01(ann.cellX ?? safeX) : safeX;
+      const boxOriginY = isTableCell ? clamp01(ann.cellY ?? safeY) : safeY;
+      const centerDispX = (boxOriginX + boxW / 2) * dispW;
+      const centerDispY = (boxOriginY + boxH / 2) * dispH;
+      const rad = (cssDeg * Math.PI) / 180;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      const mapRotatedPt = (nx, ny) => {
+        if (!cssDeg) return mapPt(nx, ny);
+        const dx = nx * dispW - centerDispX;
+        const dy = ny * dispH - centerDispY;
+        const rx = (centerDispX + dx * cosA - dy * sinA) / Math.max(1, dispW);
+        const ry = (centerDispY + dx * sinA + dy * cosA) / Math.max(1, dispH);
+        return mapPt(rx, ry);
+      };
+      const finalPdfDeg = rot - cssDeg;
 
       if (ann.bgColor && ann.bgColor !== 'transparent') {
         const bgPad = isTableCell ? 0 : 0.0008;
-        const bgRect = mapRect(
-          Math.max(0, clamp01(ann.cellX ?? ann.x) - bgPad),
-          Math.max(0, clamp01(ann.cellY ?? ann.y) - bgPad),
-          boxW + bgPad * 2,
-          boxH + bgPad * 2
-        );
-        page.drawRectangle({
-          x: bgRect.x,
-          y: bgRect.y,
-          width: bgRect.width,
-          height: bgRect.height,
-          color: parseHexColorRgb(ann.bgColor, [1, 1, 1]),
-          opacity: 1,
-        });
+        const bx = Math.max(0, boxOriginX - bgPad);
+        const by = Math.max(0, boxOriginY - bgPad);
+        const bw = boxW + bgPad * 2;
+        const bh = boxH + bgPad * 2;
+        if (cssDeg) {
+          // Bottom-left corner of display box rotated around center
+          const blPt = mapRotatedPt(bx, by + bh);
+          page.drawRectangle({
+            x: blPt.x,
+            y: blPt.y,
+            width: Math.max(1, bw * dispW),
+            height: Math.max(1, bh * dispH),
+            color: parseHexColorRgb(ann.bgColor, [1, 1, 1]),
+            opacity: 1,
+            rotate: degrees(finalPdfDeg),
+          });
+        } else {
+          const bgRect = mapRect(bx, by, bw, bh);
+          page.drawRectangle({
+            x: bgRect.x,
+            y: bgRect.y,
+            width: bgRect.width,
+            height: bgRect.height,
+            color: parseHexColorRgb(ann.bgColor, [1, 1, 1]),
+            opacity: 1,
+          });
+        }
       }
 
       for (let li = 0; li < wrappedEntries.length; li += 1) {
         const entry = wrappedEntries[li];
-        const lineYRatio = clamp01(ann.y) + ((li + 0.82) * lineHeight) / Math.max(1, dispH);
+        const lineYRatio = boxOriginY + ((li + 0.82) * lineHeight) / Math.max(1, dispH);
 
         // True justified rendering on non-final wrapped paragraph lines
         if (align === 'justify' && !entry.isHardBreak && boxW > 0.1) {
@@ -2160,16 +2215,16 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
             const wordsTotal = wordWidths.reduce((s, v) => s + v, 0);
             const targetW = boxW * dispW;
             const gapPt = Math.max(2, (targetW - wordsTotal) / (words.length - 1));
-            let cursorX = clamp01(ann.x) * dispW;
+            let cursorX = boxOriginX * dispW;
             for (let wi = 0; wi < words.length; wi += 1) {
-              const pt = mapPt(cursorX / Math.max(1, dispW), lineYRatio);
+              const pt = mapRotatedPt(cursorX / Math.max(1, dispW), lineYRatio);
               page.drawText(words[wi], {
                 x: pt.x,
                 y: pt.y,
                 size: fontSize,
                 font,
                 color: textColor,
-                ...(rot !== 0 ? { rotate: degrees(rot) } : {}),
+                ...(finalPdfDeg !== 0 ? { rotate: degrees(finalPdfDeg) } : {}),
               });
               cursorX += wordWidths[wi] + gapPt;
             }
@@ -2178,20 +2233,20 @@ async function saveEditedPdf(pdfBuffer, payload = {}) {
         }
 
         const lineWRatio = lineWidths[li] / Math.max(1, dispW);
-        let lineXRatio = clamp01(ann.x);
+        let lineXRatio = boxOriginX;
         if (align === 'center' && boxW > lineWRatio) {
-          lineXRatio = clamp01(ann.x + (boxW - lineWRatio) / 2);
+          lineXRatio = clamp01(boxOriginX + (boxW - lineWRatio) / 2);
         } else if (align === 'right' && boxW > lineWRatio) {
-          lineXRatio = clamp01(ann.x + (boxW - lineWRatio));
+          lineXRatio = clamp01(boxOriginX + (boxW - lineWRatio));
         }
-        const pt = mapPt(lineXRatio, lineYRatio);
+        const pt = mapRotatedPt(lineXRatio, lineYRatio);
         page.drawText(entry.text, {
           x: pt.x,
           y: pt.y,
           size: fontSize,
           font,
           color: textColor,
-          ...(rot !== 0 ? { rotate: degrees(rot) } : {}),
+          ...(finalPdfDeg !== 0 ? { rotate: degrees(finalPdfDeg) } : {}),
         });
       }
       appliedCount += 1;

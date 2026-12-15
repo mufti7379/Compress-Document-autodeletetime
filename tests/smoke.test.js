@@ -804,7 +804,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
         ],
         annotations: [
           { pageIndex: 0, type: 'whiteout', x: 0.1, y: 0.1, w: 0.3, h: 0.05, color: '#ffffff' },
-          { pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Teks Pengganti Pro', fontFamily: 'Poppins', fontSizeRatio: 0.02, color: '#0f172a', bold: true, bgColor: '#ffffff', bgW: 0.3, bgH: 0.05 },
+          { pageIndex: 0, type: 'text', x: 0.1, y: 0.1, text: 'Teks Pengganti Pro', fontFamily: 'Poppins', fontSizeRatio: 0.02, color: '#0f172a', bold: true, bgColor: '#ffffff', bgW: 0.3, bgH: 0.05, rotate: -1.5 },
           { pageIndex: 0, type: 'highlight', x: 0.1, y: 0.2, w: 0.4, h: 0.03, color: '#fde047', opacity: 0.36 },
           { pageIndex: 0, type: 'rect', x: 0.1, y: 0.3, w: 0.25, h: 0.1, color: '#4f46e5', lineWidth: 2 },
           { pageIndex: 0, type: 'line', x1: 0.1, y1: 0.45, x2: 0.6, y2: 0.45, color: '#dc2626', lineWidth: 2 },
@@ -1005,6 +1005,7 @@ async function testSaasR2AndKompressPro(imgBuf, pdfBuf) {
     ].join('\n');
     const parsedTable = parseTesseractTsvToBlocks(tableTsv, 1000, 800, detectedGrid);
     assert.strictEqual(parsedTable.tableDetected, true, 'Halaman tabel miring harus terdeteksi tableDetected=true');
+    assert.ok(parsedTable.skewDeg < -0.3 && parsedTable.skewDeg > -2.5, `Kemiringan tabel -1° harus terdeteksi skewDeg (dapat ${parsedTable.skewDeg}°)`);
     assert.strictEqual(parsedTable.blocks.length, 3, 'Harus menghasilkan tepat 3 sel tabel tanpa overlap & tanpa noise "|"');
     assert.strictEqual(parsedTable.blocks[0].text, '1');
     assert.strictEqual(parsedTable.blocks[0].align, 'center', 'Angka pendek dalam sel tabel harus otomatis rata tengah');

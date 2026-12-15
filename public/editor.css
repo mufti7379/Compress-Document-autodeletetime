@@ -369,6 +369,31 @@ body {
   border-color: #fca5a5;
 }
 
+.ed-rot-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--ed-border);
+  border-radius: 5px;
+  background: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--ed-muted);
+}
+
+.ed-rot-ctl input {
+  width: 44px;
+  border: none;
+  outline: none;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--ed-text);
+  text-align: right;
+  background: transparent;
+}
+
 /* ==================== FREE BANNER ==================== */
 .ed-free-banner {
   background: linear-gradient(90deg, #eef2ff 0%, #f5f3ff 100%);
@@ -923,6 +948,61 @@ body {
 .ed-resize-handle.h-ne { right: -6px; top: -6px; cursor: nesw-resize; }
 .ed-resize-handle.h-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
 .ed-resize-handle.h-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+
+.ed-rotate-handle {
+  position: absolute;
+  left: 50%;
+  bottom: -28px;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ed-primary);
+  border: 2px solid var(--ed-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: grab;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.24);
+  z-index: 26;
+  user-select: none;
+}
+
+.ed-rotate-handle::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 10px;
+  background: var(--ed-primary);
+}
+
+.ed-rotate-handle:active {
+  cursor: grabbing;
+  background: var(--ed-primary);
+  color: #fff;
+}
+
+.ed-rotate-badge {
+  position: absolute;
+  left: 50%;
+  bottom: -50px;
+  transform: translateX(-50%);
+  background: var(--ed-dark);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 28;
+}
 
 .ed-sel-actions {
   position: absolute;

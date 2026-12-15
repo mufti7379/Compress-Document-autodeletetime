@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Kompress Pro — Editor PDF Online</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/editor.css?v=20261215-5" />
+  <link rel="stylesheet" href="/editor.css?v=20261215-6" />
 </head>
 <body>
   <div class="ed-app">
@@ -186,11 +186,17 @@
             <button id="edBoldBtn" type="button" class="ed-mini-btn" title="Tebal (Bold)"><strong>B</strong></button>
             <button id="edItalicBtn" type="button" class="ed-mini-btn" title="Miring (Italic)"><em>I</em></button>
             <button id="edTextBgBtn" type="button" class="ed-mini-btn" title="Beri latar belakang putih pada kotak teks (cocok untuk menimpa teks lama)">BG</button>
+            <label class="ed-rot-ctl" title="Putar / miringkan tulisan (°)">
+              <span>↻</span>
+              <input id="edTextRotateInput" type="number" min="-180" max="180" step="0.5" value="0" />
+              <span>°</span>
+            </label>
           </div>
           <div class="ed-style-row">
             <button id="edUndoBtn" type="button" class="ed-mini-btn" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
             <button id="edRedoBtn" type="button" class="ed-mini-btn" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
-            <button id="edApplyFontAllBtn" type="button" class="ed-mini-btn" title="Terapkan jenis font terpilih ke seluruh teks hasil convert di dokumen" disabled>🎨 Samakan Font</button>
+            <button id="edApplyFontAllBtn" type="button" class="ed-mini-btn" title="Terapkan jenis font terpilih ke seluruh teks di halaman ini" disabled>🎨 Samakan Font</button>
+            <button id="edTidyPageBtn" type="button" class="ed-mini-btn" title="Rapikan posisi, lebar &amp; margin semua teks di halaman agar pas dengan kertas PDF" disabled>📐 Rapikan</button>
             <button id="edDeleteObjBtn" type="button" class="ed-mini-btn ed-danger" title="Hapus elemen terpilih (Delete)" disabled>🗑 Hapus</button>
           </div>
         </div>
@@ -380,6 +386,6 @@
     </div>
   </div>
 
-  <script type="module" src="/editor.js?v=20261215-10"></script>
+  <script type="module" src="/editor.js?v=20261215-11"></script>
 </body>
 </html>

@@ -941,6 +941,102 @@ function syncToolbarFromAnnotation(ann) {
   if (els.boldBtn) els.boldBtn.classList.toggle('active', state.bold);
   if (els.italicBtn) els.italicBtn.classList.toggle('active', state.italic);
   if (els.textBgBtn) els.textBgBtn.classList.toggle('active', state.textBgWhite);
+  if (els.textRotateInput) {
+    els.textRotateInput.value = String(Number((Number(ann.rotate) || 0).toFixed(1)));
+  }
+}
+
+/**
+ * Automatically tidy & fit a text annotation cleanly inside the visible PDF paper bounds
+ * (or strictly inside its table cell walls) right after editing so it never clips or overflows!
+ */
+function fitAnnotationToPageBounds(ann) {
+  if (!ann || ann.type !== 'text') return;
+  const pageW = Math.max(300, state.pageWidthPx || 800);
+  const pageH = Math.max(400, state.pageHeightPx || 1100);
+  const family = ann.fontFamily || 'helvetica';
+  const bold = Boolean(ann.bold);
+
+  if (ann.inTable && Number(ann.cellW) > 0 && Number(ann.cellH) > 0) {
+    ann.x = clamp01(ann.cellX ?? ann.x);
+    ann.y = clamp01(ann.cellY ?? ann.y);
+    ann.bgW = Number(ann.cellW);
+    ann.bgH = Number(ann.cellH);
+    const maxWpx = Math.max(16, ann.bgW * pageW - 6);
+    const maxHpx = Math.max(12, ann.bgH * pageH - 2);
+    let curFontPx = Math.max(6.5, (ann.fontSizeRatio || 0.01) * pageH);
+    let guard = 0;
+    while (guard < 14 && curFontPx > Math.max(6, pageH * 0.0065)) {
+      const lines = estimateWrappedLinesPx(ann.text || '', family, curFontPx, bold, maxWpx);
+      if (lines * curFontPx * 1.16 <= maxHpx + 2) break;
+      curFontPx *= 0.93;
+      guard += 1;
+    }
+    ann.fontSizeRatio = Math.max(0.0065, curFontPx / pageH);
+    ann.lineHeightRatio = (curFontPx * 1.16) / pageH;
+    return;
+  }
+
+  // Standard PDF paper margin safety (keeps all edited text cleanly inside visible page!)
+  const minMarginX = 0.022;
+  const maxRightX = 0.975;
+  const minMarginY = 0.015;
+  const maxBottomY = 0.98;
+
+  ann.x = Math.max(minMarginX, Math.min(0.92, clamp01(ann.x)));
+  ann.y = Math.max(minMarginY, Math.min(0.95, clamp01(ann.y)));
+  const availW = Math.max(0.12, maxRightX - ann.x);
+
+  const fontPx = Math.max(7, (ann.fontSizeRatio || 0.016) * pageH);
+  const rawLines = String(ann.text || '').split('\n');
+  const widestLinePx = Math.max(
+    16,
+    ...rawLines.map((ln) => measureTextWidthPx(ln, family, fontPx, bold, Boolean(ann.italic)))
+  );
+  const naturalW = (widestLinePx + 8) / pageW;
+
+  if (ann.isParagraph || naturalW > availW) {
+    // Enable clean automatic word-wrap within paper bounds!
+    ann.isParagraph = true;
+    const desiredW = Number(ann.bgW) > 0.08 ? Math.min(availW, Number(ann.bgW)) : availW;
+    ann.bgW = Math.max(0.12, Math.min(availW, desiredW));
+  } else if (Number(ann.bgW) > availW) {
+    ann.bgW = availW;
+  }
+
+  const boxWpx = Math.max(24, (Number(ann.bgW) || Math.min(availW, naturalW)) * pageW);
+  const estLines = ann.isParagraph
+    ? estimateWrappedLinesPx(ann.text || '', family, fontPx, bold, boxWpx - 4)
+    : Math.max(1, rawLines.length);
+  const lhPx = ann.lineHeightRatio
+    ? ann.lineHeightRatio * pageH
+    : fontPx * (ann.isParagraph ? 1.35 : 1.15);
+  const estH = (estLines * lhPx + 4) / pageH;
+
+  if (ann.bgH && estH > ann.bgH) {
+    ann.bgH = Math.min(maxBottomY - ann.y, estH);
+  }
+  if (ann.y + Math.max(estH, Number(ann.bgH) || 0) > maxBottomY) {
+    ann.y = Math.max(minMarginY, maxBottomY - Math.max(estH, Number(ann.bgH) || 0));
+  }
+}
+
+function tidyActivePageAnnotations() {
+  const curPageId = state.pages[state.currentPageIdx]?.id;
+  if (!curPageId) return;
+  commitActiveTextEditor();
+  let count = 0;
+  for (const ann of state.annotations) {
+    if (ann.pageId === curPageId && ann.type === 'text') {
+      fitAnnotationToPageBounds(ann);
+      count += 1;
+    }
+  }
+  if (count > 0) {
+    pushHistory();
+    renderAnnotations();
+    showToast(`${count} blok teks dirapikan sesuai batas kertas PDF!`, 'success');
+  }
 }
 
 const state = {
@@ -1011,6 +1107,8 @@ const els = {
   ocrConvertPageBannerBtn: document.getElementById('edOcrConvertPageBannerBtn'),
   ocrAllBtn: document.getElementById('edOcrAllBtn'),
   applyFontAllBtn: document.getElementById('edApplyFontAllBtn'),
+  tidyPageBtn: document.getElementById('edTidyPageBtn'),
+  textRotateInput: document.getElementById('edTextRotateInput'),
 
   toolBtns: document.querySelectorAll('[data-ed-tool]'),
   quickSignBtn: document.getElementById('edQuickSignBtn'),
@@ -1191,6 +1289,11 @@ function syncUiState() {
   if (els.applyFontAllBtn) {
     const hasAnyText = state.annotations.some((a) => a.type === 'text');
     els.applyFontAllBtn.disabled = !hasDoc || !hasAnyText;
+  }
+  if (els.tidyPageBtn) {
+    const curId = hasDoc ? state.pages[state.currentPageIdx]?.id : null;
+    const hasTextHere = Boolean(curId && state.annotations.some((a) => a.pageId === curId && a.type === 'text'));
+    els.tidyPageBtn.disabled = !hasDoc || !hasTextHere;
   }
   els.rotatePageBtn.disabled = !hasDoc;
   els.deletePageBtn.disabled = !hasDoc || state.pages.length <= 1;
@@ -1649,6 +1752,7 @@ async function scanPageOcrData(pageSpec) {
     pageBodyFontH: Number(data.pageBodyFontH) || 0.013,
     pageTableFontH: Number(data.pageTableFontH) || null,
     tableDetected: Boolean(data.tableDetected),
+    skewDeg: Number(data.skewDeg) || 0,
   });
   if (data.fullText) {
     state.pageTextCache.set(pageSpec.id, data.fullText);
@@ -1828,6 +1932,12 @@ async function convertPageSpecFullUniform(pageSpec) {
         ? fontSizeRatio * 1.16
         : null;
 
+    const pageSkewDeg = Number(data.skewDeg) || 0;
+    const autoTableRotate =
+      inTable && Math.abs(pageSkewDeg) >= 0.25 && Math.abs(pageSkewDeg) <= 3.5
+        ? Number(pageSkewDeg.toFixed(1))
+        : 0;
+
     state.annotations.push({
       id: genId(),
       pageId: pageSpec.id,
@@ -1855,6 +1965,7 @@ async function convertPageSpecFullUniform(pageSpec) {
       italic: false,
       bgColor: sample.valid ? sample.bgColor : '#ffffff',
       align: b.align || 'left',
+      rotate: autoTableRotate,
       isParagraph,
       lineHeightRatio,
     });
@@ -2203,6 +2314,8 @@ function renderAnnotations() {
       el.style.fontWeight = ann.bold ? '700' : '400';
       el.style.fontStyle = ann.italic ? 'italic' : 'normal';
       el.style.textAlign = ann.align || 'left';
+      el.style.transformOrigin = 'center center';
+      el.style.transform = ann.rotate ? `rotate(${ann.rotate}deg)` : '';
       if (ann.lineHeightRatio && ann.lineHeightRatio > 0) {
         el.style.lineHeight = `${ann.lineHeightRatio * state.pageHeightPx}px`;
       } else if (ann.inTable) {
@@ -2300,6 +2413,63 @@ function attachSelectionChrome(el, ann) {
       el.appendChild(handle);
     }
   }
+
+  // Interactive visual rotation handle (drag to tilt/rotate text freely!)
+  if (ann.type === 'text') {
+    const rotHandle = document.createElement('div');
+    rotHandle.className = 'ed-rotate-handle';
+    rotHandle.textContent = '↻';
+    rotHandle.title = 'Tarik untuk putar / miringkan tulisan (tahan Shift untuk kelipatan 15°)';
+    rotHandle.addEventListener('mousedown', (e) => startRotateAnn(e, ann, el));
+    el.appendChild(rotHandle);
+  }
+}
+
+function startRotateAnn(e, ann, el) {
+  e.preventDefault();
+  e.stopPropagation();
+  const rect = el.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const startPointerAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
+  const startAnnDeg = Number(ann.rotate) || 0;
+
+  let badge = el.querySelector('.ed-rotate-badge');
+  if (!badge) {
+    badge = document.createElement('div');
+    badge.className = 'ed-rotate-badge';
+    el.appendChild(badge);
+  }
+  badge.textContent = `${startAnnDeg.toFixed(1)}°`;
+
+  const onMove = (ev) => {
+    const curAngle = Math.atan2(ev.clientY - cy, ev.clientX - cx);
+    let deg = startAnnDeg + ((curAngle - startPointerAngle) * 180) / Math.PI;
+    // Normalize into [-180, 180]
+    while (deg > 180) deg -= 360;
+    while (deg < -180) deg += 360;
+    if (ev.shiftKey) {
+      deg = Math.round(deg / 15) * 15;
+    } else {
+      deg = Math.round(deg * 2) / 2; // 0.5° precision!
+    }
+    ann.rotate = deg;
+    el.style.transformOrigin = 'center center';
+    el.style.transform = deg ? `rotate(${deg}deg)` : '';
+    badge.textContent = `${deg.toFixed(1)}°`;
+    if (els.textRotateInput) els.textRotateInput.value = String(deg);
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    badge.remove();
+    pushHistory();
+    renderAnnotations();
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
 }
 
 let activeFloatCleanup = null;
@@ -2406,13 +2576,29 @@ function mountFloatingTextEditorDom(ann) {
   alignBtn.textContent = alignLabel(ann.align || 'left');
   alignBtn.title = 'Ubah perataan teks (Kiri / Justify / Tengah / Kanan)';
 
+  const rotLeftBtn = document.createElement('button');
+  rotLeftBtn.type = 'button';
+  rotLeftBtn.textContent = '↺';
+  rotLeftBtn.title = 'Miringkan ke kiri (-1°, tahan Shift -5°)';
+
+  const rotValBtn = document.createElement('button');
+  rotValBtn.type = 'button';
+  const fmtDeg = (d) => `${Number((Number(d) || 0).toFixed(1))}°`;
+  rotValBtn.textContent = fmtDeg(ann.rotate);
+  rotValBtn.title = 'Klik untuk meluruskan kembali ke 0°';
+
+  const rotRightBtn = document.createElement('button');
+  rotRightBtn.type = 'button';
+  rotRightBtn.textContent = '↻';
+  rotRightBtn.title = 'Miringkan ke kanan (+1°, tahan Shift +5°)';
+
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
   delBtn.className = 'ed-float-del';
   delBtn.textContent = '🗑';
   delBtn.title = 'Hapus teks';
 
-  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, alignBtn, delBtn);
+  bar.append(okBtn, fontSel, smallerBtn, biggerBtn, boldBtn, alignBtn, rotLeftBtn, rotValBtn, rotRightBtn, delBtn);
 
   const ta = document.createElement('textarea');
   ta.className = 'ed-float-textarea';
@@ -2425,6 +2611,10 @@ function mountFloatingTextEditorDom(ann) {
   ta.style.fontWeight = ann.bold ? '700' : '400';
   ta.style.fontStyle = ann.italic ? 'italic' : 'normal';
   ta.style.textAlign = ann.align || 'left';
+  if (ann.rotate) {
+    ta.style.transformOrigin = 'center center';
+    ta.style.transform = `rotate(${ann.rotate}deg)`;
+  }
   if (ann.lineHeightRatio && ann.lineHeightRatio > 0) {
     ta.style.lineHeight = `${ann.lineHeightRatio * state.pageHeightPx}px`;
   } else if (ann.isParagraph) {
@@ -2455,6 +2645,8 @@ function mountFloatingTextEditorDom(ann) {
         if (state.selectedId === ann.id) state.selectedId = null;
       } else {
         ann.text = val;
+        // Automatically tidy & fit edited text neatly inside the visible PDF paper / table cell!
+        fitAnnotationToPageBounds(ann);
       }
     }
     pushHistory();
@@ -2510,6 +2702,18 @@ function mountFloatingTextEditorDom(ann) {
     alignBtn.textContent = alignLabel(next);
     ta.focus();
   });
+  const setFloatRotate = (deg) => {
+    const clamped = Math.max(-180, Math.min(180, Math.round(deg * 2) / 2));
+    ann.rotate = clamped;
+    rotValBtn.textContent = fmtDeg(clamped);
+    ta.style.transformOrigin = 'center center';
+    ta.style.transform = clamped ? `rotate(${clamped}deg)` : '';
+    if (els.textRotateInput) els.textRotateInput.value = String(clamped);
+    ta.focus();
+  };
+  rotLeftBtn.addEventListener('click', (ev) => setFloatRotate((Number(ann.rotate) || 0) - (ev.shiftKey ? 5 : 1)));
+  rotRightBtn.addEventListener('click', (ev) => setFloatRotate((Number(ann.rotate) || 0) + (ev.shiftKey ? 5 : 1)));
+  rotValBtn.addEventListener('click', () => setFloatRotate(0));
 
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
@@ -2526,11 +2730,12 @@ function selectAnnotationInPlace(ann, el) {
   if (state.selectedId === ann.id) return;
   state.selectedId = ann.id;
   syncStyleControlsFromSelection(ann);
+  if (ann.type === 'text') syncToolbarFromAnnotation(ann);
 
   // Update selection class & chrome IN-PLACE without destroying DOM (preserves dblclick!)
   els.overlayLayer.querySelectorAll('.ed-ann.selected').forEach((node) => {
     node.classList.remove('selected');
-    node.querySelectorAll('.ed-resize-handle, .ed-sel-actions').forEach((c) => c.remove());
+    node.querySelectorAll('.ed-resize-handle, .ed-rotate-handle, .ed-rotate-badge, .ed-sel-actions').forEach((c) => c.remove());
   });
   el.classList.add('selected');
   attachSelectionChrome(el, ann);
@@ -3367,6 +3572,23 @@ if (els.ocrAllRibbonBtn) {
 }
 if (els.applyFontAllBtn) {
   els.applyFontAllBtn.addEventListener('click', applyCurrentFontToAllText);
+}
+if (els.tidyPageBtn) {
+  els.tidyPageBtn.addEventListener('click', tidyActivePageAnnotations);
+}
+if (els.textRotateInput) {
+  els.textRotateInput.addEventListener('input', () => {
+    const deg = Math.max(-180, Math.min(180, Number(els.textRotateInput.value) || 0));
+    if (!state.selectedId) return;
+    const ann = state.annotations.find((a) => a.id === state.selectedId && a.type === 'text');
+    if (!ann) return;
+    ann.rotate = deg;
+    renderAnnotations();
+  });
+  els.textRotateInput.addEventListener('change', () => {
+    if (!state.selectedId) return;
+    pushHistory();
+  });
 }
 els.quickSignBtn.addEventListener('click', () => {
   if (!state.pdfDoc) { showToast('Buka dokumen PDF terlebih dahulu.', 'error'); return; }
