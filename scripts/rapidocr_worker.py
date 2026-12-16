@@ -39,7 +39,7 @@ def _build_engine():
             "Det.engine_type": EngineType.ONNXRUNTIME,
             "Det.model_type": ModelType.MOBILE,
             "Det.box_thresh": 0.42,
-            "Det.unclip_ratio": 1.6,
+            "Det.unclip_ratio": 1.45,
             "Rec.engine_type": EngineType.ONNXRUNTIME,
             "Rec.model_type": ModelType.MOBILE,
             "EngineConfig.onnxruntime.intra_op_num_threads": 2,
@@ -215,6 +215,69 @@ def _is_watermark_only(gray, x0, y0, x1, y1):
     return p05 > 185.0
 
 
+def _tighten_box_to_ink(gray, x0, y0, x1, y1):
+    """
+    Strip DBNet's unclip_ratio (+30-55% empty vertical/horizontal padding) AND any grazed
+    horizontal/vertical table border strokes at the extreme box edges so RapidOCR's box height
+    matches the TRUE printed ink height 1:1 (preventing oversized fonts & header overlap!).
+    Works identically on white paper, light-gray headers, and dark-gray table headers.
+    """
+    h_img, w_img = gray.shape[:2]
+    ix0 = max(0, int(np.floor(x0)))
+    iy0 = max(0, int(np.floor(y0)))
+    ix1 = min(w_img, int(np.ceil(x1)))
+    iy1 = min(h_img, int(np.ceil(y1)))
+    pw = ix1 - ix0
+    ph = iy1 - iy0
+    if pw < 6 or ph < 6:
+        return x0, y0, x1, y1
+
+    patch = gray[iy0:iy1, ix0:ix1]
+    bg_luma = float(np.percentile(patch, 82))
+    min_luma = float(np.percentile(patch, 2))
+    contrast = bg_luma - min_luma
+    if contrast < 24.0:
+        return x0, y0, x1, y1
+
+    ink_thresh = bg_luma - max(22.0, contrast * 0.36)
+    ink = patch < ink_thresh
+
+    # Ignore full-width horizontal border lines grazing the top/bottom 25% of DBNet unclip padding
+    row_cov = ink.mean(axis=1)
+    edge_h = max(3, int(ph * 0.28))
+    for r in range(min(edge_h, ph)):
+        if row_cov[r] > 0.78:
+            ink[r, :] = False
+    for r in range(max(0, ph - edge_h), ph):
+        if row_cov[r] > 0.78:
+            ink[r, :] = False
+
+    # Ignore full-height vertical border lines grazing the left/right 18% of DBNet unclip padding
+    col_cov = ink.mean(axis=0)
+    edge_w = max(3, int(pw * 0.18))
+    for c in range(min(edge_w, pw)):
+        if col_cov[c] > 0.78:
+            ink[:, c] = False
+    for c in range(max(0, pw - edge_w), pw):
+        if col_cov[c] > 0.78:
+            ink[:, c] = False
+
+    row_has = np.where(ink.any(axis=1))[0]
+    col_has = np.where(ink.any(axis=0))[0]
+    if row_has.size == 0 or col_has.size == 0:
+        return x0, y0, x1, y1
+
+    ty0 = iy0 + int(row_has[0])
+    ty1 = iy0 + int(row_has[-1]) + 1
+    tx0 = ix0 + int(col_has[0])
+    tx1 = ix0 + int(col_has[-1]) + 1
+
+    # Guard against degenerate over-trimming on single punctuation/dots
+    if ty1 - ty0 < 4 or tx1 - tx0 < 3:
+        return x0, y0, x1, y1
+    return float(tx0), float(ty0), float(tx1), float(ty1)
+
+
 def _split_crossing_boxes(engine, api_kind, img_bgr, gray, items, v_lines, h_lines):
     """
     If any RapidOCR detection box spans across a detected vertical or horizontal table border,
@@ -260,13 +323,15 @@ def _split_crossing_boxes(engine, api_kind, img_bgr, gray, items, v_lines, h_lin
                 result.extend(re_found)
                 continue
 
-        # 2. Check horizontal table borders cutting strictly inside [y0 + 10, y1 - 10]
+        # 2. Check horizontal table borders cutting strictly inside the middle of [y0, y1]
+        box_h = max(1.0, y1 - y0)
+        h_margin = max(8.0, box_h * 0.25)
         h_cuts = []
         for hl in h_lines:
             if cx < float(hl.get("x1", 0)) - 6 or cx > float(hl.get("x2", 0)) + 6:
                 continue
             by = _line_y_at(hl, cx)
-            if by > y0 + 10 and by < y1 - 10:
+            if by > y0 + h_margin and by < y1 - h_margin:
                 h_cuts.append(by)
 
         if h_cuts:
@@ -373,19 +438,21 @@ def _process_request(engine, engine_label, api_kind, req):
 
     raw_items = _run_raw_ocr(engine, api_kind, img_bgr)
 
-    # Filter out faint watermark-only boxes
-    filtered = [
-        it
-        for it in raw_items
-        if it[5] >= 0.32 and not _is_watermark_only(gray, it[0], it[1], it[2], it[3])
-    ]
+    # Filter out faint watermark-only boxes & tighten DBNet unclip padding to true tight ink bounds!
+    filtered = []
+    for x0, y0, x1, y1, txt, sc in raw_items:
+        if sc < 0.32 or _is_watermark_only(gray, x0, y0, x1, y1):
+            continue
+        tx0, ty0, tx1, ty1 = _tighten_box_to_ink(gray, x0, y0, x1, y1)
+        filtered.append((tx0, ty0, tx1, ty1, txt, sc))
 
     # Split any box that crossed a detected table column or row border
     clean_items = _split_crossing_boxes(engine, api_kind, img_bgr, gray, filtered, v_lines, h_lines)
 
     words = []
     for x0, y0, x1, y1, txt, sc in clean_items:
-        words.extend(_split_line_to_words(x0, y0, x1, y1, txt, sc))
+        tx0, ty0, tx1, ty1 = _tighten_box_to_ink(gray, x0, y0, x1, y1)
+        words.extend(_split_line_to_words(tx0, ty0, tx1, ty1, txt, sc))
 
     return {
         "ok": True,

@@ -1226,7 +1226,7 @@ async function ocrPdf(buffer, options = {}) {
         for (const blk of parsed.blocks || []) {
           const cleanTxt = sanitizePdfText(blk.text || '').replace(/\s+/g, ' ').trim();
           if (!cleanTxt) continue;
-          const sz = Math.max(6, Math.min(48, Number(blk.fontH || 0.013) * ptH * 0.92));
+          const sz = Math.max(6, Math.min(48, Number(blk.medianWordH || blk.fontH || 0.012) * ptH / 0.86));
           const xPt = clamp01(blk.x) * ptW;
           const yPt = Math.max(2, (1 - clamp01(blk.y)) * ptH - sz * 0.85);
           page.drawText(cleanTxt, {
@@ -1310,23 +1310,45 @@ async function detectTableGridLines(imageBuffer) {
     const height = info.height;
     if (width < 120 || height < 120) return { vLines: [], hLines: [], width, height };
 
-    // Catch thin printed table borders while ignoring light-gray watermarks (luma 200-248)
-    const darkThreshold = 172;
+    // Catch ONLY real thin dark table borders using local contrast (y±5 / x±5 >= 24)
+    // so dark-gray shaded table headers (e.g. #9e9e9e, luma 140–170) & light watermarks
+    // are NEVER mistaken for horizontal/vertical grid lines!
+    const darkThreshold = 132;
+    const contrastDelta = 24;
+    const contrastStep = 5;
     const minMicroH = Math.max(20, Math.floor(width * 0.018));
     const minTotalH = Math.max(85, Math.floor(width * 0.12));
     const minMicroV = Math.max(18, Math.floor(height * 0.012));
     const minTotalV = Math.max(36, Math.floor(height * 0.035));
     const maxGap = 2;
 
+    const isHorizontalBorderPx = (x, y) => {
+      const val = data[y * width + x];
+      if (val >= darkThreshold) return false;
+      const aboveBrighter = y >= contrastStep && data[(y - contrastStep) * width + x] - val >= contrastDelta;
+      const belowBrighter =
+        y + contrastStep < height && data[(y + contrastStep) * width + x] - val >= contrastDelta;
+      return aboveBrighter || belowBrighter;
+    };
+
+    const isVerticalBorderPx = (x, y) => {
+      const rowOff = y * width;
+      const val = data[rowOff + x];
+      if (val >= darkThreshold) return false;
+      const leftBrighter = x >= contrastStep && data[rowOff + x - contrastStep] - val >= contrastDelta;
+      const rightBrighter =
+        x + contrastStep < width && data[rowOff + x + contrastStep] - val >= contrastDelta;
+      return leftBrighter || rightBrighter;
+    };
+
     // 1. Detect horizontal micro-runs then chain them across ±2px vertical steps (handles 1–3° skew!)
     const microH = [];
     for (let y = 0; y < height; y += 1) {
-      const rowOff = y * width;
       let start = -1;
       let gap = 0;
       let lastDark = -1;
       for (let x = 0; x < width; x += 1) {
-        if (data[rowOff + x] < darkThreshold) {
+        if (isHorizontalBorderPx(x, y)) {
           if (start === -1) start = x;
           lastDark = x;
           gap = 0;
@@ -1406,7 +1428,7 @@ async function detectTableGridLines(imageBuffer) {
       let gap = 0;
       let lastDark = -1;
       for (let y = 0; y < height; y += 1) {
-        if (data[y * width + x] < darkThreshold) {
+        if (isVerticalBorderPx(x, y)) {
           if (start === -1) start = y;
           lastDark = y;
           gap = 0;

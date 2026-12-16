@@ -560,9 +560,26 @@ function createCanvasBorderProbe(canvas, cssW, cssH) {
   }
   const sx = cw / cssW;
   const sy = ch / cssH;
-  const isDark = (px, py) => {
+  const lumaAt = (px, py) => {
     const idx = (py * cw + px) * 4;
-    return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2] < 182;
+    return 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+  };
+  // Local-contrast thin-line check so dark-gray shaded table headers (#9e9e9e) NEVER fake borders!
+  const stepX = Math.max(3, Math.round(4 * sx));
+  const stepY = Math.max(3, Math.round(4 * sy));
+  const isVBorderPx = (px, py) => {
+    const v = lumaAt(px, py);
+    if (v >= 135) return false;
+    const lOk = px >= stepX && lumaAt(px - stepX, py) - v >= 24;
+    const rOk = px + stepX < cw && lumaAt(px + stepX, py) - v >= 24;
+    return lOk || rOk;
+  };
+  const isHBorderPx = (px, py) => {
+    const v = lumaAt(px, py);
+    if (v >= 135) return false;
+    const uOk = py >= stepY && lumaAt(px, py - stepY) - v >= 24;
+    const dOk = py + stepY < ch && lumaAt(px, py + stepY) - v >= 24;
+    return uOk || dOk;
   };
 
   const hasVerticalBorder = (x1Css, x2Css, yTopCss, yBotCss) => {
@@ -583,9 +600,9 @@ function createCanvasBorderProbe(canvas, cssW, cssH) {
       for (let y = yStart; y <= yEnd; y += 1) {
         // Check x ± 1px to handle slight 1–2° scan tilt
         const d =
-          isDark(x, y) ||
-          (x > 0 && isDark(x - 1, y)) ||
-          (x + 1 < cw && isDark(x + 1, y));
+          isVBorderPx(x, y) ||
+          (x > 0 && isVBorderPx(x - 1, y)) ||
+          (x + 1 < cw && isVBorderPx(x + 1, y));
         if (d) {
           darkCnt += 1;
           curRun += 1;
@@ -618,9 +635,9 @@ function createCanvasBorderProbe(canvas, cssW, cssH) {
       let gap = 0;
       for (let x = xStart; x <= xEnd; x += 1) {
         const d =
-          isDark(x, y) ||
-          (y > 0 && isDark(x, y - 1)) ||
-          (y + 1 < ch && isDark(x, y + 1));
+          isHBorderPx(x, y) ||
+          (y > 0 && isHBorderPx(x, y - 1)) ||
+          (y + 1 < ch && isHBorderPx(x, y + 1));
         if (d) {
           darkCnt += 1;
           curRun += 1;
