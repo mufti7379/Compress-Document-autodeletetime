@@ -6,7 +6,7 @@ const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
 
-const WORKER_SCRIPT = path.resolve(__dirname, '..', 'scripts', 'rapidocr_worker.py');
+const WORKER_SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'rapidocr_worker.py');
 const IDLE_SHUTDOWN_MS = Math.max(30000, Number(process.env.RAPIDOCR_IDLE_MS || 120000));
 const PAGE_TIMEOUT_MS = Math.max(15000, Number(process.env.RAPIDOCR_TIMEOUT_MS || 60000));
 
