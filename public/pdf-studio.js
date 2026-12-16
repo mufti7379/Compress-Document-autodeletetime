@@ -393,13 +393,16 @@
     let ok = Boolean(engines[meta.engineKey]);
     if (meta.engineKey === 'pdftoppm') {
       ok = Boolean(engines.pdftoppm || engines.ghostscript);
+    } else if (meta.engineKey === 'tesseract') {
+      ok = Boolean(engines.rapidocr || engines.tesseract);
     }
 
+    const ocrLabel = engines.rapidocr ? 'RapidOCR (PP-OCRv5/v4)' : 'Tesseract OCR';
     const names = {
       pdftoppm: 'Poppler / GS',
       qpdf: 'QPDF AES-256',
-      libreoffice: 'LibreOffice',
-      tesseract: 'Tesseract OCR',
+      libreoffice: engines.rapidocr ? 'LibreOffice + RapidOCR' : 'LibreOffice',
+      tesseract: ocrLabel,
     };
     els.engineTag.textContent = ok
       ? `Engine: ${names[meta.engineKey]} Aktif`

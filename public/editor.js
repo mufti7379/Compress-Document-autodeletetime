@@ -2299,8 +2299,9 @@ async function runOcrOnCurrentPage() {
         ? 'Helvetica / Arial'
         : detectedFont;
     const tblNote = data.tableDetected ? ' · Tabel terdeteksi rapi' : '';
+    const engNote = data.engine && String(data.engine).startsWith('rapidocr') ? 'RapidOCR' : 'OCR';
     showToast(
-      `OCR siap! ${blocks.length} paragraf/sel terdeteksi (Font: ${fontLabel}${tblNote}) — klik teks mana saja untuk edit langsung.`,
+      `${engNote} siap! ${blocks.length} paragraf/sel terdeteksi (Font: ${fontLabel}${tblNote}) — klik teks mana saja untuk edit langsung.`,
       'success'
     );
   } catch (err) {

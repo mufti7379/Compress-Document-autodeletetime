@@ -242,6 +242,8 @@ function createApp(options = {}) {
         qpdf: engines.qpdf,
         libreoffice: engines.libreoffice,
         tesseract: engines.tesseract,
+        rapidocr: engines.rapidocr,
+        ocrEngine: engines.ocrEngine,
       },
       storage: storageHealth,
       database: dbHealth,
