@@ -119,6 +119,7 @@ function detectPdfFontFamily(fontStyleName = '') {
   if (s.includes('lora')) return 'Lora';
   if (s.includes('playfair')) return 'Playfair Display';
   if (s.includes('noto serif')) return 'Noto Serif';
+  if (s.includes('noto sans')) return 'Noto Sans';
   if (s.includes('roboto mono')) return 'Roboto Mono';
   if (s.includes('roboto')) return 'Roboto';
   if (s.includes('poppins')) return 'Poppins';
@@ -126,13 +127,31 @@ function detectPdfFontFamily(fontStyleName = '') {
   if (s.includes('montserrat')) return 'Montserrat';
   if (s.includes('open sans') || s.includes('opensans')) return 'Open Sans';
   if (s.includes('lato')) return 'Lato';
-  if (s.includes('courier') || s.includes('mono') || s.includes('consolas')) return 'courier';
+  if (s.includes('courier') || s.includes('mono') || s.includes('consolas') || s.includes('menlo')) return 'courier';
+  if (
+    s.includes('calibri') ||
+    s.includes('carlito') ||
+    s.includes('arial') ||
+    s.includes('helvetica') ||
+    s.includes('tahoma') ||
+    s.includes('verdana') ||
+    s.includes('segoe') ||
+    s.includes('liberation sans') ||
+    s.includes('liberationsans') ||
+    s.includes('nimbus sans') ||
+    s.includes('dejavu sans') ||
+    s.includes('sans-serif')
+  ) {
+    return 'helvetica';
+  }
   if (
     s.includes('times') ||
     s.includes('serif') ||
     s.includes('georgia') ||
     s.includes('cambria') ||
     s.includes('caladea') ||
+    s.includes('palatino') ||
+    s.includes('century') ||
     s.includes('nimbusrom')
   ) {
     return 'times';
@@ -716,16 +735,19 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
       scores.set(cand.family, totalScore / scanMasks.length);
     }
 
-    // Two-stage Serif guard: on descender-free words, Serif fonts (Bookman Old Style / Times)
-    // have clearly wider/denser baseline feet than Helvetica/Arial. Never let Helvetica win on a Serif page!
+    // Fair Serif vs Sans-Serif decision: require BOTH baseline-foot serif evidence AND competitive
+    // 2D pixel match so Sans-Serif (Arial/Calibri/Helvetica) documents are NEVER forced into Bookman!
     const avgScanFoot = scanFootCnt > 0 ? scanFootSum / scanFootCnt : 1.0;
     const avgHelvFoot = helvFootCnt > 0 ? helvFootSum / helvFootCnt : 1.0;
     const serifFamilies = ['Bookman Old Style', 'Libre Baskerville', 'times'];
     const bestSerifScore = Math.max(...serifFamilies.map((f) => scores.get(f) ?? 0));
     const helvScore = scores.get('helvetica') ?? 0;
+
+    const strongSerifFeet = scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.11;
     const pageHasSerifs = strictSerifOverride
-      ? scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.1 && bestSerifScore >= helvScore - 0.01
-      : (scanFootCnt >= 2 && avgScanFoot > avgHelvFoot * 1.06) || bestSerifScore >= helvScore - 0.032;
+      ? strongSerifFeet && bestSerifScore >= helvScore + 0.01
+      : (strongSerifFeet && bestSerifScore >= helvScore - 0.012) ||
+        (bestSerifScore > helvScore + 0.025 && avgScanFoot > avgHelvFoot * 1.03);
 
     const pool = pageHasSerifs ? serifFamilies : VISUAL_FONT_CANDIDATES.map((c) => c.family);
     let bestFamily = pool[0];
@@ -740,8 +762,8 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
     return bestFamily;
   }
 
-  // Fallback to whole-block pixel heuristic only if no clean alphabetic sample words exist
-  if (!Array.isArray(blocks) || blocks.length === 0) return 'Bookman Old Style';
+  // Fallback to neutral whole-block pixel heuristic only if no clean alphabetic sample words exist
+  if (!Array.isArray(blocks) || blocks.length === 0) return 'helvetica';
   const sampleSet = blocks.slice(0, 8);
   let serifVotes = 0;
   let validCnt = 0;
@@ -757,13 +779,58 @@ async function detectPageDominantFont(blocks, sampleWords = [], targetCanvas = n
     if (!st.valid) continue;
     validCnt += 1;
     aspects.push(st.charAspect);
-    if (st.serifRatio >= 1.1) serifVotes += 1;
+    if (st.serifRatio >= 1.16) serifVotes += 1;
   }
-  if (validCnt === 0) return 'Bookman Old Style';
+  if (validCnt === 0) return 'helvetica';
   aspects.sort((a, b) => a - b);
-  const medAspect = aspects[Math.floor(aspects.length / 2)] || 0.58;
-  if (serifVotes / validCnt >= 0.4) return medAspect >= 0.56 ? 'Bookman Old Style' : 'times';
+  const medAspect = aspects[Math.floor(aspects.length / 2)] || 0.54;
+  if (serifVotes / validCnt >= 0.55) return medAspect >= 0.58 ? 'Bookman Old Style' : 'times';
   return 'helvetica';
+}
+
+/**
+ * Fast synchronous per-block visual font verification (handles mixed-font pages where e.g.
+ * a table or heading uses Arial/Helvetica while body text uses Times/Bookman, or vice versa!).
+ */
+function detectBlockVisualFont(blk, fallbackFont = 'helvetica') {
+  const txt = String(blk.firstLineText || blk.text || '').trim();
+  const tokens = txt.split(/\s+/).filter((t) => /^[A-Za-z]{4,20}$/.test(t));
+  if (tokens.length === 0 || !els.pdfCanvas || !els.pdfCanvas.width) return fallbackFont;
+
+  const lineH = Math.min(blk.nh, Math.max(0.01, blk.firstLineH || blk.fontRatio * 1.35 || blk.nh));
+  const totalChars = Math.max(1, txt.length);
+  const masks = [];
+  let searchFrom = 0;
+  for (const tok of tokens.slice(0, 3)) {
+    const idx = txt.indexOf(tok, searchFrom);
+    if (idx < 0) continue;
+    searchFrom = idx + tok.length;
+    const wx = blk.nx + (idx / totalChars) * blk.nw;
+    const ww = (tok.length / totalChars) * blk.nw;
+    const m = extractScanWordMask({ text: tok, x: wx, y: blk.ny, w: ww, h: lineH });
+    if (m) masks.push({ text: tok, mask: m });
+  }
+  if (masks.length === 0) return fallbackFont;
+
+  let bestFam = fallbackFont;
+  let bestSc = -1;
+  let fallbackSc = -1;
+  for (const cand of VISUAL_FONT_CANDIDATES) {
+    let sum = 0;
+    for (const item of masks) {
+      const sReg = compareInkMasks(item.mask, renderCandidateWordMask(item.text, cand.css, false), item.text);
+      const sBold = compareInkMasks(item.mask, renderCandidateWordMask(item.text, cand.css, true), item.text);
+      sum += Math.max(sReg, sBold);
+    }
+    const avg = sum / masks.length;
+    if (cand.family === fallbackFont) fallbackSc = avg;
+    if (avg > bestSc) {
+      bestSc = avg;
+      bestFam = cand.family;
+    }
+  }
+  // Override page dominant font only when this specific block clearly matches a different font!
+  return fallbackSc >= 0 && bestSc >= fallbackSc + 0.03 ? bestFam : fallbackFont;
 }
 
 let measureCanvasEl = null;
@@ -975,9 +1042,10 @@ function computeMatchedTypography(blk, pageDominantFont, pageMeta = null) {
 
   const sample = analyzeCanvasBoxStyle(blk.nx, blk.ny, blk.nw, sampleH, sampleText);
   const useDominant = blk.isOcr || blk.isOcrFont;
-  const chosenFamily = useDominant
-    ? (pageDominantFont || 'Bookman Old Style')
+  const baseFamily = useDominant
+    ? (pageDominantFont || blk.fontFamily || 'helvetica')
     : (blk.fontFamily || pageDominantFont || state.fontFamily || 'helvetica');
+  const chosenFamily = useDominant ? detectBlockVisualFont(blk, baseFamily) : baseFamily;
 
   const pageW = Math.max(1, state.pageWidthPx);
   const pageH = Math.max(1, state.pageHeightPx);
@@ -2069,27 +2137,22 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         }
       }
 
-      // If this PDF is an OCR-searchable PDF (GlyphLessFont OR generic Helvetica over scanned Serif pixels),
-      // run Visual Pixel Font Matcher so edited text ALWAYS matches the real printed font!
+      // Only run visual font matcher on confirmed OCR layers (GlyphLessFont / invisible OCR)
+      // — NEVER override genuine embedded native PDF fonts (Arial, Calibri, Times, Roboto, etc.)!
       const ocrFontCount = hitBlocks.filter((b) => b.isOcrFont).length;
-      const genericHelvCount = hitBlocks.filter((b) => (b.fontFamily || 'helvetica') === 'helvetica').length;
       const likelyOcrLayer = hitBlocks.length >= 3 && ocrFontCount / hitBlocks.length >= 0.4;
-      const shouldVerifyVisualFont =
-        likelyOcrLayer ||
-        (hitBlocks.length >= 3 && genericHelvCount / hitBlocks.length >= 0.6 && nativeSampleWords.length >= 2);
-      if (shouldVerifyVisualFont && ocrKey) {
+      if (likelyOcrLayer && ocrKey) {
         let domFont = state.pageFontCache.get(ocrKey);
         if (!domFont) {
           domFont = await detectPageDominantFont(hitBlocks, nativeSampleWords, null, {
-            strictSerifOverride: !likelyOcrLayer,
+            strictSerifOverride: false,
           });
           state.pageFontCache.set(ocrKey, domFont);
           ensureGoogleFontLoaded(domFont).catch(() => {});
         }
         for (const hb of hitBlocks) {
-          if (hb.isOcrFont || (domFont !== 'helvetica' && (hb.fontFamily || 'helvetica') === 'helvetica')) {
+          if (hb.isOcrFont) {
             hb.fontFamily = domFont;
-            hb.isOcrFont = true;
           }
         }
       }
@@ -2614,7 +2677,7 @@ async function convertAllPagesFullUniform() {
 }
 
 async function applyCurrentFontToAllText() {
-  const chosen = state.fontFamily || 'Bookman Old Style';
+  const chosen = state.fontFamily || 'helvetica';
   await ensureGoogleFontLoaded(chosen);
   let changed = 0;
   const curPageId = state.pages[state.currentPageIdx]?.id;
