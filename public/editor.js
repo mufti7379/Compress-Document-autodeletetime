@@ -642,10 +642,11 @@ function createCanvasBorderProbe(canvas, cssW, cssH) {
   const hasHorizontalBorder = (y1Css, y2Css, xLeftCss, xRightCss) => {
     const yStart = Math.max(0, Math.floor(Math.min(y1Css, y2Css) * sy) - 1);
     const yEnd = Math.min(ch - 1, Math.ceil(Math.max(y1Css, y2Css) * sy) + 1);
-    const xStart = Math.max(0, Math.floor(Math.min(xLeftCss, xRightCss) * sx));
-    const xEnd = Math.min(cw - 1, Math.ceil(Math.max(xLeftCss, xRightCss) * sx));
+    // Extend check slightly past the word so bold letters inside a narrow column NEVER look like a border!
+    const xStart = Math.max(0, Math.floor((Math.min(xLeftCss, xRightCss) - 10) * sx));
+    const xEnd = Math.min(cw - 1, Math.ceil((Math.max(xLeftCss, xRightCss) + 10) * sx));
     const spanX = xEnd - xStart + 1;
-    if (spanX < 20 || yEnd < yStart) return { found: false, yCss: null };
+    if (spanX < 28 || yEnd < yStart) return { found: false, yCss: null };
 
     for (let y = yStart; y <= yEnd; y += 1) {
       let darkCnt = 0;
@@ -664,10 +665,10 @@ function createCanvasBorderProbe(canvas, cssW, cssH) {
           if (curRun > maxRun) maxRun = curRun;
         } else {
           gap += 1;
-          if (gap > 2) curRun = 0;
+          if (gap > 1) curRun = 0;
         }
       }
-      if (maxRun >= Math.max(24, spanX * 0.62) && darkCnt >= spanX * 0.58) {
+      if (maxRun >= Math.max(32, spanX * 0.78) && darkCnt >= spanX * 0.76) {
         return { found: true, yCss: y / sy };
       }
     }
@@ -1132,6 +1133,10 @@ function computeMatchedTypography(blk, pageDominantFont, pageMeta = null) {
     bgColor: sample.valid ? sample.bgColor : '#ffffff',
     y: adjY,
     bgH: inTable ? Math.max(blk.nh, (fontPx * 1.16) / pageH) : Math.max(blk.nh, (fontPx * 1.18) / pageH),
+    tightTopNorm: sample.valid && sample.tightTopPx != null ? clamp01((sample.tightTopPx - 2) / pageH) : null,
+    tightBottomNorm: sample.valid && sample.tightBottomPx != null ? clamp01((sample.tightBottomPx + 2) / pageH) : null,
+    tightLeftNorm: sample.valid && sample.tightLeftPx != null ? clamp01((sample.tightLeftPx - 2) / pageW) : null,
+    tightRightNorm: sample.valid && sample.tightRightPx != null ? clamp01((sample.tightRightPx + 2) / pageW) : null,
     align,
     inTable,
     isParagraph,
@@ -2103,17 +2108,18 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
       // Group consecutive lines into unified PARAGRAPH blocks (respecting horizontal table borders!)
       hitBlocks = groupNativeLinesIntoParagraphs(merged, pageW, pageH, borderProbe);
 
-      // Clamp hitbox edges strictly inside nearby table borders so origBox NEVER erases black table grid lines!
+      // Clamp hitbox edges strictly inside nearby table borders (scan ONLY outside box edges so
+      // bold letters like "Disabilitas" are NEVER mistaken for a border and clipped at the top!)
       if (borderProbe) {
         for (const hb of hitBlocks) {
           const x0 = hb.nx * pageW;
           const x1 = (hb.nx + hb.nw) * pageW;
           const y0 = hb.ny * pageH;
           const y1 = (hb.ny + hb.nh) * pageH;
-          const leftB = borderProbe.hasVerticalBorder(x0 - 4, x0 + 4, y0, y1);
-          const rightB = borderProbe.hasVerticalBorder(x1 - 4, x1 + 4, y0, y1);
-          const topB = borderProbe.hasHorizontalBorder(y0 - 4, y0 + 3, x0, x1);
-          const botB = borderProbe.hasHorizontalBorder(y1 - 3, y1 + 4, x0, x1);
+          const leftB = borderProbe.hasVerticalBorder(x0 - 4, x0 - 1, y0, y1);
+          const rightB = borderProbe.hasVerticalBorder(x1 + 1, x1 + 4, y0, y1);
+          const topB = borderProbe.hasHorizontalBorder(y0 - 4, y0 - 1, x0, x1);
+          const botB = borderProbe.hasHorizontalBorder(y1 + 1, y1 + 4, x0, x1);
           let adjX0 = x0;
           let adjX1 = x1;
           let adjY0 = y0;
@@ -2201,6 +2207,25 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
         const matched = computeMatchedTypography(blk, pageDomFont, pageMeta);
         ensureGoogleFontLoaded(matched.fontFamily).catch(() => {});
 
+        // Build origBox covering 100% of actual printed ink pixels (including ascenders/tops!)
+        // while staying strictly inside table cell walls so zero top/bottom letter pixels peek out!
+        const padXNorm = 2 / Math.max(300, state.pageWidthPx || 800);
+        const padYNorm = 2 / Math.max(400, state.pageHeightPx || 1100);
+        let obX0 = Math.max(0, Math.min(blk.nx - padXNorm, matched.tightLeftNorm ?? blk.nx));
+        let obY0 = Math.max(0, Math.min(blk.ny - padYNorm, matched.y, matched.tightTopNorm ?? blk.ny));
+        let obX1 = Math.min(1, Math.max(blk.nx + blk.nw + padXNorm, matched.tightRightNorm ?? (blk.nx + blk.nw)));
+        let obY1 = Math.min(1, Math.max(blk.ny + blk.nh + padYNorm, matched.y + matched.bgH, matched.tightBottomNorm ?? (blk.ny + blk.nh)));
+        if (matched.inTable) {
+          const cX0 = Number(blk.cellX ?? blk.nx);
+          const cY0 = Number(blk.cellY ?? blk.ny);
+          const cX1 = cX0 + Number(blk.cellW ?? blk.nw);
+          const cY1 = cY0 + Number(blk.cellH ?? blk.nh);
+          obX0 = Math.max(cX0, obX0);
+          obY0 = Math.max(cY0, obY0);
+          obX1 = Math.min(cX1, obX1);
+          obY1 = Math.min(cY1, obY1);
+        }
+
         const ann = {
           id: genId(),
           pageId,
@@ -2212,10 +2237,10 @@ async function renderPdfTextHitboxes(pdfPage, viewport) {
           // Pin eraser strictly to the ORIGINAL PDF text coordinates so moving/editing NEVER leaves
           // duplicate old text behind AND NEVER stamps an opaque white box over neighboring paragraphs!
           origBox: {
-            x: blk.nx,
-            y: blk.ny,
-            w: blk.nw,
-            h: Math.max(blk.nh, matched.bgH),
+            x: obX0,
+            y: obY0,
+            w: Math.max(0.01, obX1 - obX0),
+            h: Math.max(0.01, obY1 - obY0),
             bgColor: matched.bgColor || '#ffffff',
             rotate: 0,
           },
@@ -2512,6 +2537,18 @@ async function convertPageSpecFullUniform(pageSpec) {
         : 0;
 
     const origPaperBg = sample.valid ? sample.bgColor : '#ffffff';
+    const cvPadX = 2 / refPageW;
+    const cvPadY = 2 / refPageH;
+    let cvObX0 = Math.max(0, nx - cvPadX);
+    let cvObY0 = Math.max(0, ny - cvPadY);
+    let cvObX1 = Math.min(1, nx + nw + cvPadX);
+    let cvObY1 = Math.min(1, ny + (inTable ? nh : Math.max(nh, fontSizeRatio * 1.08)) + cvPadY);
+    if (inTable) {
+      cvObX0 = Math.max(realCellX, cvObX0);
+      cvObY0 = Math.max(realCellY, cvObY0);
+      cvObX1 = Math.min(realCellX + realCellW, cvObX1);
+      cvObY1 = Math.min(realCellY + realCellH, cvObY1);
+    }
     state.annotations.push({
       id: genId(),
       pageId: pageSpec.id,
@@ -2523,10 +2560,10 @@ async function convertPageSpecFullUniform(pageSpec) {
       // Tight bgH prevents clipping adjacent lines (such as "REPUBLIK INDONESIA," above the Minister stamp!)
       bgH: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
       origBox: {
-        x: nx,
-        y: ny,
-        w: nw,
-        h: inTable ? nh : Math.max(nh, fontSizeRatio * 1.08),
+        x: cvObX0,
+        y: cvObY0,
+        w: Math.max(0.01, cvObX1 - cvObX0),
+        h: Math.max(0.01, cvObY1 - cvObY0),
         bgColor: origPaperBg,
         rotate: autoTableRotate,
       },
